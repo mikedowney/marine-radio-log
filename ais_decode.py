@@ -118,6 +118,38 @@ class Reassembler:
         return None
 
 
+# A vessel's size, from the four dimension fields every static message
+# carries: distance from the positioning antenna to bow, stern, port
+# and starboard. Length is bow+stern, beam is port+starboard.
+#
+# Zero is the "not available" sentinel for all four, and a fitting with
+# the antenna hard against one end legitimately reports 0 for that
+# side, so the zero test is on the TOTAL rather than on each field.
+#
+# The ceilings are the other sentinel and have to be tested per field.
+# 511 is the largest a 9-bit field holds and means "at least this far",
+# not a measurement: the longest ship ever built was 458 m and nothing
+# afloat now passes 400, so a 511 is a transponder declining to answer.
+# Measured on this station: 31 of 1238 vessels reported exactly 511 m,
+# every one of them bow=511 with stern=0. Reporting that as a length
+# drew them at maximum size and told the operator "511 m", which is a
+# claim about the vessel rather than a reading from her. Unknown is
+# the honest answer, and the map already draws unknown properly.
+DIM_MAX_FORE_AFT = 511          # 9 bits
+DIM_MAX_ATHWART = 63            # 6 bits
+
+
+def _dims(b, i):
+    """-> (length_m, beam_m), either None if not credibly reported."""
+    bow, stern = _u(b, i, 9), _u(b, i + 9, 9)
+    port, star = _u(b, i + 18, 6), _u(b, i + 24, 6)
+    length = None if (bow >= DIM_MAX_FORE_AFT
+                      or stern >= DIM_MAX_FORE_AFT) else (bow + stern) or None
+    beam = None if (port >= DIM_MAX_ATHWART
+                    or star >= DIM_MAX_ATHWART) else (port + star) or None
+    return (length, beam)
+
+
 def decode(payload):
     """-> dict with mmsi and whatever of name/position was present."""
     b = sixbit(payload)
@@ -141,14 +173,28 @@ def decode(payload):
         out["lat"] = _s(b, 85, 27) / 600000.0
         out["cog"] = _u(b, 112, 12) / 10.0
         out["name"] = _txt(b, 143, 120)
+        if len(b) >= 301:
+            out["length"], out["beam"] = _dims(b, 271)
     elif t == 5 and len(b) >= 240:
         out["name"] = _txt(b, 112, 120)
         out["ship_type"] = _u(b, 232, 8)
+        # The dimensions sit immediately after the ship type. A type 5
+        # is 424 bits, but the guard above only promises 240, so this
+        # is checked separately rather than widened: a truncated
+        # message should still give up the name it does carry.
+        if len(b) >= 270:
+            out["length"], out["beam"] = _dims(b, 240)
     elif t == 24 and len(b) >= 40:
         if _u(b, 38, 2) == 0:
             out["name"] = _txt(b, 40, 120)
         elif len(b) >= 48:
             out["ship_type"] = _u(b, 40, 8)
+            # Part B is how Class B reports -- the sailing boats and
+            # the small craft. Without it only the ships would ever
+            # get a size, which is the half of the fleet that needs
+            # it least.
+            if len(b) >= 162:
+                out["length"], out["beam"] = _dims(b, 132)
     else:
         return out if out.get("mmsi") else None
     # 181/91 are the "not available" sentinels; 0,0 is Null Island.

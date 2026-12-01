@@ -7848,13 +7848,23 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
     labels = vessel_labels(db_path)
     known = {}
     try:
-        known = {r[0]: (r[1], r[2]) for r in
-                 a.execute("SELECT mmsi, name, ship_type FROM ais_vessel")}
+        if _has_cols(a, ais_db_path(db_path), "ais_vessel",
+                     "length", "beam"):
+            known = {r[0]: (r[1], r[2], r[3], r[4]) for r in
+                     a.execute("SELECT mmsi, name, ship_type, length, beam"
+                               " FROM ais_vessel")}
+        else:
+            known = {r[0]: (r[1], r[2], None, None) for r in
+                     a.execute("SELECT mmsi, name, ship_type"
+                               " FROM ais_vessel")}
     except sqlite3.Error:
         pass
     now = {}
+    sized = _has_cols(a, ais_db_path(db_path), "ais_targets",
+                      "length", "beam")
     nq = ("SELECT mmsi, name, lat, lon, sog, cog, ship_type,"
-          " pos_at FROM ais_targets WHERE lat IS NOT NULL")
+          + (" length, beam," if sized else " NULL AS length, NULL AS beam,")
+          + " pos_at FROM ais_targets WHERE lat IS NOT NULL")
     nargs = ()
     if since_t:
         # Inclusive, and deliberately so. seen_at has one-second
@@ -7872,13 +7882,22 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
         nq += " AND seen_at >= ?"
         nargs = (since_t,)
     for r in a.execute(nq, nargs):
-        kn = known.get(r["mmsi"]) or (None, None)
+        kn = known.get(r["mmsi"]) or (None, None, None, None)
         lab = labels.get(r["mmsi"])
         ent = {
             "name": r["name"] or kn[0], "lat": r["lat"], "lon": r["lon"],
             "sog": r["sog"], "cog": r["cog"],
             "type": r["ship_type"] if r["ship_type"] is not None else kn[1],
             "pos_at": r["pos_at"]}
+        # Her length in metres, from whichever table still has it.
+        # Only sent when known: the page sizes an unknown hull at the
+        # old fixed size rather than guessing one.
+        ln = r["length"] if r["length"] else kn[2]
+        if ln:
+            ent["len"] = ln
+        bm = r["beam"] if r["beam"] else kn[3]
+        if bm:
+            ent["beam"] = bm
         # A free-text label cannot travel in `type`, which is a numeric
         # AIS code the page turns into words. It rides alongside and
         # the page prefers it.
@@ -8169,6 +8188,45 @@ MAP_PAGE = r"""<!DOCTYPE html>
    padding:3px 7px;font-size:11.5px;color:#FFE9A8;white-space:nowrap;
    font-variant-numeric:tabular-nums}
  #measlab b{color:#fff;font-weight:600}
+ /* Whale zones: where a favourite whale watcher crawled recently. The
+    chip sits above its zone rather than on it -- the slow run is the
+    evidence, and putting the label over it hides the thing the label
+    is about. */
+ /* The hit layer has to sit above #marks, which is a solid div and
+    would otherwise swallow every click meant for a zone. It is
+    invisible, so being on top costs nothing: the painted band stays
+    down in #lines, under the vessels, where it belongs. */
+ /* width/height spelled out: an <svg> is a replaced element, so
+    inset:0 alone leaves it at the intrinsic 300x150 and the hit
+    targets end up clipped to a box in the corner of the map. */
+ #whalehit{position:absolute;inset:0;width:100%;height:100%;
+   z-index:3;pointer-events:none;overflow:visible}
+ #whalehit path{pointer-events:stroke;cursor:pointer}
+ /* One label, and only while the pointer is on a zone. Permanent
+    chips buried the coast as soon as you zoomed out. */
+ #whalelab{position:absolute;inset:0;z-index:4;pointer-events:none}
+ #whalelab .wl{position:absolute;transform:translate(-50%,-100%);
+   background:#0b1620ee;border:1.5px solid #2E74FF;border-radius:4px;
+   padding:3px 8px 4px;white-space:nowrap;text-align:center;
+   box-shadow:0 2px 8px #0008}
+ #whalelab .wl b{display:block;font-size:12.5px;letter-spacing:.07em;
+   text-transform:uppercase;color:#CFE2FF;font-weight:700}
+ #whalelab .wl em{display:block;font-style:normal;font-size:11.5px;
+   color:#EAF2FF;font-weight:600;max-width:200px;overflow:hidden;
+   text-overflow:ellipsis;margin-top:1px}
+ #whalelab .wl span{display:block;font-size:11px;color:#8FB4E8;
+   font-variant-numeric:tabular-nums}
+ #whalelab .wl i{display:block;width:0;height:0;margin:4px auto -9px;
+   border:5px solid transparent;border-top-color:#2E74FF}
+ /* On a phone the map is a fraction of the width, so a chip sized for
+    the desktop swallows the zone it is pointing at. Shrink it there. */
+ @media (max-width:700px){
+   #whalelab .wl{padding:2px 6px 3px}
+   #whalelab .wl b{font-size:10.5px;letter-spacing:.05em}
+   #whalelab .wl em{font-size:10px;max-width:150px}
+   #whalelab .wl span{font-size:9.5px}
+   #whalelab .wl i{margin:3px auto -7px;border-width:4px}
+ }
  /* Crosshair over the whole map while the ruler is on, including over
     a mark, whose own cursor:pointer would otherwise say "click me to
     select" when a click will drop a pin instead. */
@@ -8442,7 +8500,7 @@ MAP_PAGE = r"""<!DOCTYPE html>
 </div>
 <div id="shell">
  <div id="map">
-  <div id="tiles"></div><svg id="lines"></svg><div id="marks"></div>
+  <div id="tiles"></div><svg id="lines"></svg><div id="marks"></div><svg id="whalehit"></svg><div id="whalelab"></div>
   <svg id="meas"></svg><div id="measlab"></div>
   <svg id="scrub"></svg>
   <div id="tip"></div>
@@ -8653,11 +8711,85 @@ function tilesSettled() {
   tileSweep = true;
   requestAnimationFrame(() => { tileSweep = false; render(); });
 }
+/* Tiles are fetched at most once and then kept.
+
+   NOAA answers every tile with `cache-control: max-age=0,
+   must-revalidate` and an Expires in 2005, so the browser is required
+   to revalidate before reusing one. A 304 costs no image bytes but it
+   is still a request their renderer has to answer, and this layer
+   renders on demand rather than serving a cache. Zooming out used to
+   drop the whole previous generation, so coming back to a view you
+   had just left fired thirty conditional requests at them at once --
+   which is what the black squares were. A live <img> whose src is
+   unchanged makes no request at all, not even a conditional one, so
+   simply keeping the element is worth more here than any HTTP cache.
+
+   Three parts, and they work together:
+     * tiles are parked, not destroyed, when they leave the view, and
+       evicted only under memory pressure, least-recently-used first;
+     * requests are queued a few at a time rather than thirty at once,
+       because a render-on-demand service sheds a burst;
+     * a tile that fails anyway shows the nearest zoomed-out tile that
+       does cover its ground, so a hole degrades to slightly-coarse
+       chart rather than to black. */
+const TILE_CACHE_MAX = 360;     // ~90 MB decoded, worst case
+const TILE_INFLIGHT = 6;
+let tileBusy = 0;
+const tileQ = [];
+
+function tilePump() {
+  while (tileBusy < TILE_INFLIGHT && tileQ.length) {
+    const job = tileQ.shift();
+    if (job.img.__gone) { continue; }
+    tileBusy += 1;
+    job.go();
+  }
+}
+function tileDone() {
+  tileBusy = tileBusy > 0 ? tileBusy - 1 : 0;
+  tilePump();
+}
+// Most recently used last, which is the order Map already keeps if
+// every hit re-inserts.
+function tileTouch(k, img) { cache.delete(k); cache.set(k, img); }
+
+function tileTrim() {
+  if (cache.size <= TILE_CACHE_MAX) { return; }
+  for (const [k, img] of cache) {
+    if (cache.size <= TILE_CACHE_MAX) { break; }
+    // Never evict something on screen, however old it is.
+    if (img.isConnected) { continue; }
+    img.onload = img.onerror = null;
+    img.__gone = true;             // so a queued job for it is dropped
+    cache.delete(k);
+  }
+}
+
+/* The nearest cached tile, further out, that covers this ground.
+   Four levels is enough: beyond that a tile is so coarse it is
+   misleading, and better to show the hatched square. */
+function tileAncestor(base, z, x, y) {
+  for (let d = 1; d <= 4; d++) {
+    const az = z - d;
+    if (az < 0) { return null; }
+    const an = Math.pow(2, az), f = Math.pow(2, d);
+    const ax = Math.floor(x / f), ay = Math.floor(y / f);
+    const img = cache.get(base + '/' + az + '/'
+                          + (((ax % an) + an) % an) + '/' + ay + '@' + ax);
+    if (img && img.complete && img.naturalWidth > 0
+        && !img.classList.contains('fail')) {
+      return {img: img, s: f, x: ax, y: ay};
+    }
+  }
+  return null;
+}
+
 function drawTiles(v) {
   const n = Math.pow(2, z);
   const x0 = Math.floor(v.left / TS), x1 = Math.floor((v.left + v.w) / TS);
   const y0 = Math.floor(v.top / TS), y1 = Math.floor((v.top + v.h) / TS);
   const want = new Set();
+  const holes = [];
   for (let x = x0; x <= x1; x++) {
     for (let y = y0; y <= y1; y++) {
       if (y < 0 || y >= n) continue;
@@ -8665,7 +8797,12 @@ function drawTiles(v) {
       const k = base + '/' + z + '/' + wx + '/' + y + '@' + x;
       want.add(k);
       let img = cache.get(k);
-      if (!img) {
+      if (img) {
+        // Already fetched once. Re-attaching the same element shows it
+        // again with no request of any kind.
+        tileTouch(k, img);
+        if (!img.isConnected) { tilesEl.appendChild(img); }
+      } else {
         img = new Image(); img.alt = '';
         // An <img> is natively draggable.  Pressing on a tile and
         // moving started the browser's own image drag, which fires
@@ -8675,30 +8812,36 @@ function drawTiles(v) {
         // are the other two halves of the same fix.
         img.draggable = false;
         img.dataset.z = z; img.dataset.x = x; img.dataset.y = y;
+        img.dataset.base = base;
         // NOAA drops a tile now and then under load. Retry three times
         // with a growing delay and a changing query parameter, so the
         // browser does not simply serve the failure back from cache.
-        // Zooming out and in used to be the only cure. When a layer
-        // lists a second source, exhausting the first falls through to
-        // it rather than hatching the square.
+        // When a layer lists a second source, exhausting the first
+        // falls through to it rather than hatching the square.
         const srcs = LAYERS[base].urls, lim = LAYERS[base].retries;
         let si = 0, tries = 0;
         const load = () => {
           const u = srcs[si](wx, y, z);
-          img.src = tries === 0 ? u
+          const url = tries === 0 ? u
             : u + (u.indexOf('?') < 0 ? '?' : '&') + '_r=' + tries;
+          tileQ.push({img: img, go: () => { img.src = url; }});
+          tilePump();
         };
         img.onerror = () => {
+          tileDone();
           tries += 1;
           if (tries > lim) {
             if (si + 1 < srcs.length) { si += 1; tries = 0; load(); return; }
             img.classList.add('fail');
+            // Nothing to draw here: ask the next render for a coarser
+            // tile to stand in, rather than leaving a black square.
+            tilesSettled();
             return;
           }
           setTimeout(load, 500 * tries);
         };
         img.onload = () => { img.classList.remove('fail');
-          tilesSettled(); };
+          tileDone(); tilesSettled(); };
         load();
         cache.set(k, img); tilesEl.appendChild(img);
       }
@@ -8706,6 +8849,7 @@ function drawTiles(v) {
       img.style.top = (y * TS - v.top) + 'px';
       img.style.width = img.style.height = TS + 'px';
       img.style.zIndex = '2';
+      if (img.classList.contains('fail')) { holes.push([x, y]); }
     }
   }
   // The cache key carries z, so a zoom change wants a wholly new set of
@@ -8720,13 +8864,29 @@ function drawTiles(v) {
     const img = cache.get(k);
     if (img && !img.complete) { pending += 1; }
   }
+  const stand = new Set();
+  for (const [x, y] of holes) {
+    const a = tileAncestor(base, z, x, y);
+    if (!a) { continue; }
+    stand.add(a.img);
+    if (!a.img.isConnected) { tilesEl.appendChild(a.img); }
+    a.img.style.zIndex = '1';
+    a.img.style.width = a.img.style.height = (TS * a.s) + 'px';
+    a.img.style.left = (a.x * TS * a.s - v.left) + 'px';
+    a.img.style.top = (a.y * TS * a.s - v.top) + 'px';
+  }
   for (const [k, img] of cache) {
-    if (want.has(k)) { continue; }
+    if (want.has(k) || stand.has(img)) { continue; }
+    if (!img.isConnected) { continue; }        // already parked
     const oz = +img.dataset.z;
     // At most one generation of backdrop: a second zoom before the
     // first has landed discards the older one rather than stacking.
-    if (oz === z || pending === 0 || (oz !== lastZ && lastZ !== z)) {
-      img.remove(); cache.delete(k); continue;
+    // A tile from the other layer is never a backdrop -- satellite
+    // under chart reads as a rendering fault.
+    if (img.dataset.base !== base || oz === z || pending === 0
+        || (oz !== lastZ && lastZ !== z)) {
+      // Detached, but kept: coming back to this view costs nothing.
+      img.remove(); continue;
     }
     const s = Math.pow(2, z - oz);
     img.style.zIndex = '1';
@@ -8734,9 +8894,9 @@ function drawTiles(v) {
     img.style.left = (+img.dataset.x * TS * s - v.left) + 'px';
     img.style.top = (+img.dataset.y * TS * s - v.top) + 'px';
   }
+  tileTrim();
   lastZ = z;
 }
-
 /* ---- helpers ------------------------------------------------------ */
 const esc = s => String(s == null ? '' : s)
   .replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',
@@ -8807,6 +8967,272 @@ let fleetAt = null;
    Live is a different matter again: there the page already holds
    every target in DATA.now, so the toggle is a free filter and none
    of this is used. */
+/* ---- whale zones ----------------------------------------------------
+   A favourite tagged "Whale Watcher" transits out at fifteen knots and
+   then crawls around whatever she has found. Each run below seven
+   knots, offshore of the breakwater, in the last few hours, is drawn
+   as a half-mile band over the water she worked.
+
+   Runs are never merged. A boat that slows, speeds up and slows again
+   has found two things, or the same thing twice, and either way they
+   are two places to go and look.
+
+   The server decides what qualifies; this only draws it. */
+const WHALE_BLUE = '#2E74FF';
+const WHALE_GREY = '#A9B6C4';
+
+/* Three bands, not a ramp.
+
+   A continuous fade -- in opacity, and then in edge weight -- could
+   not answer the only question being asked of this: which one do I
+   steer for. Two zones an hour apart differ by a hair whatever the
+   curve, and the eye does not read a hair. Three plainly different
+   treatments do, at a glance and from across the cockpit:
+
+     under an hour   blue, cross-hatched, heavy edge  -- go now
+     one to two      blue, single hatch, lighter      -- worth a look
+     over two        grey, single hatch, thin         -- probably cold
+
+   Keyed to the clock in hours, not to a fraction of the window, so
+   the meaning of a zone does not change if the window does. */
+const WHALE_TIERS = [
+  {upto: 1, hatch: 'cross', col: WHALE_BLUE, rim: 4.2, op: 1.00},
+  {upto: 2, hatch: 'single', col: WHALE_BLUE, rim: 2.6, op: 0.85},
+  {upto: Infinity, hatch: 'single', col: WHALE_GREY, rim: 1.7, op: 0.70}
+];
+function whaleTier(zn) {
+  const h = Math.max(0, whaleNow - zn.to) / 3600;
+  for (let i = 0; i < WHALE_TIERS.length; i++) {
+    if (h < WHALE_TIERS[i].upto) { return WHALE_TIERS[i]; }
+  }
+  return WHALE_TIERS[WHALE_TIERS.length - 1];
+}
+const WHALE_ZONE_NM = 0.5;        // the band, across
+let whales = [], whaleNow = 0, whaleHours = 3;
+let whaleReq = 0, whaleBusy = false, whaleTimer = null;
+
+/* Pixels per nautical mile at a given latitude and the current zoom.
+   A degree of longitude is worldPx/360 across and 60*cos(lat) miles
+   wide, which is all the band needs to keep its real size through a
+   zoom. */
+function pxPerNm(lat) {
+  return (worldPx(z) / 360) / (60 * Math.cos(lat * Math.PI / 180));
+}
+
+function loadWhales() {
+  if (!DATA.home) { return; }           // standalone: no server to ask
+  if (whaleBusy) { return; }
+  whaleBusy = true;
+  const seq = ++whaleReq;
+  // Scrubbed, ask about the moment on screen: the zones then are the
+  // ones that would have been worth chasing then.
+  const q = scrubT == null ? '' : '?t=' + Math.round(scrubT);
+  fetch('/api/whale' + q)
+    .then(r => r.json())
+    .then(d => {
+      whaleBusy = false;
+      if (seq !== whaleReq) { return; }
+      whales = (d && d.ok && d.zones) ? d.zones : [];
+      whaleNow = (d && d.t) || (Date.now() / 1000);
+      whaleHours = (d && d.hours) || 3;
+      render();
+    })
+    .catch(() => { whaleBusy = false; });   // no whales is not an error
+}
+function maybeWhales() {           // debounced, for dragging the clock
+  clearTimeout(whaleTimer);
+  whaleTimer = setTimeout(loadWhales, 250);
+}
+
+/* How solid a zone draws. One value per band, so two zones in the
+   same band look the same and two in different bands plainly do not
+   -- which is the whole point of banding them. */
+function whaleFade(zn) {
+  return whaleTier(zn).op;
+}
+
+function whaleAge(zn) {
+  const s = Math.max(0, whaleNow - zn.to);
+  if (s < 60) { return 'just now'; }
+  const m = Math.round(s / 60);
+  if (m < 60) { return m + 'm ago'; }
+  return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0')
+         + 'm ago';
+}
+
+/* The one label, shown while the pointer is on a zone.
+
+   There used to be a chip pinned over every zone. Zoomed in that read
+   well; zoomed out to the whole bight the zones are specks and three
+   cards sat on top of each other over the coastline. A label you ask
+   for solves both: the map stays clear, and the zone you are actually
+   looking at tells you everything.
+
+   `hold` keeps it up for a moment after a tap, since a touch screen
+   has no hover to lean on. */
+let whaleChipTimer = null;
+function whaleChip(zn, anchor, v, hold) {
+  const lay = document.getElementById('whalelab');
+  if (!lay) { return; }
+  if (whaleChipTimer) { clearTimeout(whaleChipTimer); whaleChipTimer = null; }
+  lay.innerHTML = '';
+  if (!zn) { return; }
+  const age = whaleAge(zn);
+  // Who left it. Several favourites can be working the same water, so
+  // the zone is only half an answer without her name -- and if we are
+  // holding nothing better, her MMSI at least says which boat it was.
+  const who = vesselName(String(zn.mmsi)) || String(zn.mmsi);
+  const el = document.createElement('div');
+  el.className = 'wl';
+  el.innerHTML = '<b>whale</b><em>' + esc(who) + '</em>'
+               + '<span>' + esc(age) + '</span><i></i>';
+  lay.appendChild(el);
+  // Measured after it is in the document, then nudged back inside the
+  // map: a zone against the edge would otherwise label itself off it.
+  const bw = el.offsetWidth, bh = el.offsetHeight;
+  const lx = Math.min(Math.max(anchor.lx, bw / 2 + 2), v.w - bw / 2 - 2);
+  const ly = Math.max(anchor.ly, bh + 2);
+  el.style.left = lx.toFixed(0) + 'px';
+  el.style.top = ly.toFixed(0) + 'px';
+  if (hold) {
+    whaleChipTimer = setTimeout(() => { whaleChip(null); }, hold);
+  }
+}
+
+/* The band is simply the run stroked at half a mile wide with round
+   ends -- which IS the half-mile buffer, drawn by the browser rather
+   than computed here. The rim is the same band masked down to its own
+   edge: stroking cannot outline a stroke, but a mask of the band
+   minus a slightly narrower band is exactly that outline. */
+function drawWhales(v, at, ns) {
+  const hitEl = document.getElementById('whalehit');
+  if (hitEl) { hitEl.innerHTML = ''; }
+  // A label put up by a tap is on a timer and outlives the redraw
+  // that picking the boat sets off -- otherwise the tap would wipe
+  // its own label before it had been read.
+  if (!whaleChipTimer) { whaleChip(null); }
+  if (!whales.length || !hitEl) { return; }
+
+  // A hatch for each band. The fresh one is crossed, the other two
+  // are a single set of bars -- so the newest zone is visibly denser
+  // even before you notice the colour.
+  const defs = document.createElementNS(ns, 'defs');
+  WHALE_TIERS.forEach((tr, ti) => {
+    const pat = document.createElementNS(ns, 'pattern');
+    pat.setAttribute('id', 'whalehatch' + ti);
+    pat.setAttribute('width', 9); pat.setAttribute('height', 9);
+    pat.setAttribute('patternUnits', 'userSpaceOnUse');
+    pat.setAttribute('patternTransform', 'rotate(45)');
+    const bars = tr.hatch === 'cross'
+      ? [[0, 0, 0, 9], [0, 0, 9, 0]]
+      : [[0, 0, 0, 9]];
+    bars.forEach(([x1, y1, x2, y2]) => {
+      const bar = document.createElementNS(ns, 'line');
+      bar.setAttribute('x1', x1); bar.setAttribute('y1', y1);
+      bar.setAttribute('x2', x2); bar.setAttribute('y2', y2);
+      bar.setAttribute('stroke', tr.col);
+      bar.setAttribute('stroke-width', tr.hatch === 'cross' ? 2.4 : 2.0);
+      pat.appendChild(bar);
+    });
+    defs.appendChild(pat);
+  });
+  linesEl.appendChild(defs);
+
+  whales.forEach((zn, i) => {
+    if (!zn.pts || zn.pts.length < 2) { return; }
+    const pts = zn.pts.map(p => at(p[0], p[1]));
+    // Off the edge of the world by more than its own width: skip it
+    // rather than hand the browser a vast masked rect to composite.
+    const w = Math.max(5, WHALE_ZONE_NM * pxPerNm(zn.pts[0][0]));
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    if (Math.max(...xs) < -w || Math.min(...xs) > v.w + w ||
+        Math.max(...ys) < -w || Math.min(...ys) > v.h + w) { return; }
+    const d = 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1))
+                       .join('L');
+    const tr = whaleTier(zn);
+    const ti = WHALE_TIERS.indexOf(tr);
+    const fade = tr.op;
+    const g = document.createElementNS(ns, 'g');
+    g.setAttribute('opacity', fade.toFixed(2));
+    g.style.pointerEvents = 'none';
+
+    const body = document.createElementNS(ns, 'path');
+    body.setAttribute('d', d); body.setAttribute('fill', 'none');
+    body.setAttribute('stroke', 'url(#whalehatch' + ti + ')');
+    body.setAttribute('stroke-width', w);
+    body.setAttribute('stroke-linecap', 'round');
+    body.setAttribute('stroke-linejoin', 'round');
+    body.setAttribute('opacity', 0.5);
+    g.appendChild(body);
+
+    // Edge weight and colour come from the band too, so all three
+    // cues -- hatch, colour, weight -- say the same thing.
+    const rimw = Math.min(w / 4, tr.rim);
+    const mid = 'wzm' + i;
+    const mask = document.createElementNS(ns, 'mask');
+    mask.setAttribute('id', mid);
+    [[w, '#fff'], [Math.max(1, w - 2 * rimw), '#000']].forEach(([sw, col]) => {
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', d); p.setAttribute('fill', 'none');
+      p.setAttribute('stroke', col); p.setAttribute('stroke-width', sw);
+      p.setAttribute('stroke-linecap', 'round');
+      p.setAttribute('stroke-linejoin', 'round');
+      mask.appendChild(p);
+    });
+    defs.appendChild(mask);
+    const rim = document.createElementNS(ns, 'rect');
+    rim.setAttribute('x', 0); rim.setAttribute('y', 0);
+    rim.setAttribute('width', v.w); rim.setAttribute('height', v.h);
+    rim.setAttribute('fill', tr.col);
+    rim.setAttribute('mask', 'url(#' + mid + ')');
+    g.appendChild(rim);
+
+    linesEl.appendChild(g);
+
+    /* An invisible copy of the band to catch the pointer. Hovering it
+       names the zone; clicking it picks the boat that made it and
+       draws her track, which is the obvious next question once you
+       have seen where she was loitering. */
+    let k = 0;
+    for (let j = 1; j < ys.length; j++) { if (ys[j] < ys[k]) { k = j; } }
+    const anchor = {lx: xs[k], ly: ys[k] - w / 2 - 6};
+    const hit = document.createElementNS(ns, 'path');
+    hit.setAttribute('d', d); hit.setAttribute('fill', 'none');
+    hit.setAttribute('stroke', 'transparent');
+    hit.setAttribute('stroke-width', Math.max(w, 14));
+    hit.setAttribute('stroke-linecap', 'round');
+    hit.setAttribute('stroke-linejoin', 'round');
+    hit.addEventListener('mouseenter', () => whaleChip(zn, anchor, v));
+    // A tap on a touch screen also emits mouseenter and mouseleave,
+    // and the leave lands *after* the click -- so an unguarded leave
+    // handler tore down the label the tap had just put up.
+    hit.addEventListener('mouseleave', () => {
+      if (!whaleChipTimer) { whaleChip(null); }
+    });
+    // The map deselects on a press in open water, and it watches the
+    // press, not the click, so swallowing the click alone is not
+    // enough: picking her here would be undone before it was seen.
+    ['mousedown', 'pointerdown', 'touchstart'].forEach(k => {
+      hit.addEventListener(k, ev => { ev.stopPropagation(); });
+    });
+    hit.addEventListener('click', ev => {
+      ev.stopPropagation();
+      // Her track first: picking her redraws the map, which rebuilds
+      // these zones and clears the label. The label goes up after.
+      pickVessel(String(zn.mmsi), true);
+      // No hover on a touch screen, so the tap has to do both jobs:
+      // say what the zone is, and go and get her track. Where there
+      // IS a hover the label is already up and the pointer governs
+      // it, so no timer: it should go when the pointer goes.
+      const touch = !window.matchMedia
+                 || !window.matchMedia('(hover: hover)').matches;
+      whaleChip(zn, anchor, v, touch ? 4000 : 0);
+    });
+    hitEl.appendChild(hit);
+  });
+
+}
+
 let stillAt = null;       // {mmsi: vessel} for the resting fleet
 let stillMeta = null;     // {t, bbox} the snapshot was taken for
 let stillReq = 0;
@@ -9056,7 +9482,14 @@ function buildMarks() {
         nowTip(m, n),
         mode === 'vessels' && vessel !== m
             ? () => pickVessel(m, true) : null);
-    if (dir) { el.appendChild(dirArrow(n.cog, col)); }
+    if (dir) {
+      el.appendChild(dirArrow(n.cog, col));
+      // Sized to her, overriding the stylesheet's fixed box. Selected
+      // keeps the same 1.4x it always had, so picking a vessel still
+      // makes her jump out whatever her size.
+      const w = markPx(n.len) * (vessel === m ? 1.4 : 1);
+      el.style.width = el.style.height = w.toFixed(0) + 'px';
+    }
     // A still dot takes its colour from the stylesheet. Setting the
     // band colour inline here would beat the muted rule and put a
     // thousand speed-coloured dots back on the chart.
@@ -9080,6 +9513,34 @@ function tagTip(t) {
 // or 511 for "not available" and some sets send nothing.
 function cogOk(c) {
   return c !== null && c !== undefined && isFinite(c) && c >= 0 && c < 360;
+}
+
+/* How big to draw her, from her real length.
+
+   Colour already carries speed and rotation carries heading, so size
+   was the one channel left, and the honest thing to put in it is how
+   big the vessel actually is: a 400 m containership and a 9 m runabout
+   should not be the same mark.
+
+   Log, not linear and not square root. Linear is absurd -- a ULCV
+   would be forty times a dinghy. Square root was the first attempt and
+   squashes 8 m to 32 m into three pixels, which is exactly the band a
+   harbour is full of. On a log scale doubling the length adds a fixed
+   step, so the small end stays legible and the top end still fits:
+   dinghy 15, sailboat 17, pilot boat 19, tug 22, coaster 28, tanker
+   32, ULCV 34.
+
+   A vessel that has not sent her dimensions draws at MARK_PX, the
+   fixed size every mark used before this, so an unknown hull looks
+   like it always did rather than being guessed at. */
+const MARK_PX = 22;               // the old fixed size, and the default
+const MARK_MIN = 14, MARK_MAX = 34;
+const MARK_L0 = Math.log(7), MARK_L1 = Math.log(400);
+function markPx(len) {
+  if (!len || !isFinite(len) || len <= 0) { return MARK_PX; }
+  const f = (Math.log(len) - MARK_L0) / (MARK_L1 - MARK_L0);
+  return Math.round(Math.max(MARK_MIN,
+                    Math.min(MARK_MAX, MARK_MIN + (MARK_MAX - MARK_MIN) * f)));
 }
 
 // An arrowhead drawn pointing north, so rotating it by course over
@@ -9142,10 +9603,21 @@ function nowTip(mmsi, n) {
       + (nm < 10 ? nm.toFixed(1) : String(Math.round(nm))) + 'nm';
   }
   const age = ageOf(n.pos_at);
+  // What she is and how big, on their own line. The operator's own
+  // label wins over the AIS code, the same way it does everywhere
+  // else; either may be missing, and a vessel that has sent neither
+  // simply gets no line rather than a row of dashes.
+  const what = [];
+  const ty = n.tylab || shipType(n.type);
+  if (ty) { what.push(esc(ty)); }
+  if (n.len) {
+    what.push(n.len + ' m' + (n.beam ? ' &times; ' + n.beam + ' m' : ''));
+  }
   // Says what the ring means, so a marked vessel explains herself
   // rather than leaving the operator to wonder what singled her out.
   return '<b>' + esc(n.name || mmsi) + '</b>'
     + (isFav(mmsi) ? ' <span style="color:#7FD4E8">&#9733; favourite</span>' : '')
+    + (what.length ? '<br><i>' + what.join(' &middot; ') + '</i>' : '')
     + (line ? '<br><i>' + line + '</i>' : '')
     + (age ? '<br><i>age ' + esc(age) + '</i>' : '');
 }
@@ -9423,6 +9895,9 @@ function drawLines(v) {
   const at = (lat, lon) => {
     const p = project(lat, lon, z); return [p.x - v.left, p.y - v.top];
   };
+  // Under everything: the zones are context for the traffic drawn
+  // over them, not a thing to read on their own.
+  drawWhales(v, at, ns);
   // First, so the message dots and their joining line sit on top of it.
   if (track && track.pts.length > 1) { drawTrack(v, at, ns); }
   // The line that used to join the transmission points is gone.
@@ -9503,6 +9978,8 @@ function clearScrub() {
   // The snapshot belongs to a moment. Back on live, DATA.now has
   // every target already and the toggle filters it for free.
   stillAt = null; stillMeta = null;
+  maybeWhales();                 // and the zones go back to "now"
+
   clearTimeout(stillTimer);
   stillReq += 1;                 // abandon an answer still in flight
   if (fleetAt) { fleetAt = null; buildMarks(); render(); }
@@ -9633,6 +10110,7 @@ tl.addEventListener('input', () => {
     fleetTimer = setTimeout(() => loadFleetAt(scrubT), 120);
     // The resting snapshot is tied to a moment as well as a view.
     maybeStills();
+    maybeWhales();
   }
   if (!sel) { showTimeContext(false); }
   if (scrubPend) { return; }
@@ -11310,6 +11788,9 @@ async function pollOnce() {
       && Object.prototype.hasOwnProperty.call(d.now, String(vessel));
     if (mergeDelta(d)) { repaintLive(); }
     if (moved && liveNow()) { wantTrack(false, true); }
+    // Cheap: an indexed read per favourite whale watcher, and only
+    // on a tick that actually carried something new.
+    loadWhales();
   } catch (err) {
     // A refresh that fails is a refresh that did not happen. The page
     // keeps what it has and tries again on the next tick.
@@ -11378,6 +11859,7 @@ fillChannels();
 buildMarks();
 refit();
 preselect();
+loadWhales();
 // Nothing clicked and the clock at "now": the panel opens on the
 // traffic as it stands rather than on an invitation to click.
 if (!sel && scrubT === null) { refreshCtx(); }
@@ -11675,13 +12157,41 @@ FLEET_MAX = 400          # hard cap on vessels returned
 FLEET_MAX_ALL = 2000
 
 
+_COLS_CACHE = {}
+
+
+def _has_cols(conn, path, table, *names):
+    """Does this table carry these columns?
+
+    webui reads ais.db but never creates it: ais_ingest owns the
+    schema. So a column this page wants can simply not be there yet --
+    after an upgrade, until the ingest service restarts and runs its
+    migration. Asking for it unconditionally turned the whole map into
+    a 503, which is a poor trade for one optional field. Cached per
+    (path, table): PRAGMA on every map tick is pointless when the
+    answer changes once in the life of a database.
+    """
+    key = (path, table)
+    got = _COLS_CACHE.get(key)
+    if got is None:
+        try:
+            got = {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table)}
+        except sqlite3.Error:
+            got = set()
+        _COLS_CACHE[key] = got
+    return all(n in got for n in names)
+
+
 def _fleet_names(db_path, mmsis):
-    """Names for a batch, from the registry that keeps them for good.
+    """Name, type and length for a batch, from the registry that keeps
+    them for good.
 
     ais_targets is emptied two hours after a vessel is last heard, so
     scrubbing back a day finds vessels it has never heard of. ais_vessel
     is the permanent record and is what this reads; anything missing
     from it is shown by MMSI, which is at least honest.
+
+    -> {mmsi: (name, ship_type, length, beam)}
     """
     out = {}
     if not mmsis:
@@ -11694,14 +12204,216 @@ def _fleet_names(db_path, mmsis):
         for lo in range(0, len(mmsis), 400):
             batch = mmsis[lo:lo + 400]
             q = ",".join("?" * len(batch))
-            for m, n in a.execute(
-                    "SELECT mmsi, name FROM ais_vessel WHERE mmsi IN (%s)" % q,
-                    batch):
-                if n:
-                    out[int(m)] = n
+            cols = ("name, ship_type, length, beam"
+                    if _has_cols(a, ais_db_path(db_path), "ais_vessel",
+                                 "length", "beam")
+                    else "name, ship_type, NULL, NULL")
+            for m, n, ty, ln, bm in a.execute(
+                    "SELECT mmsi, %s FROM ais_vessel"
+                    " WHERE mmsi IN (%s)" % (cols, q), batch):
+                if n or ty is not None or ln:
+                    out[int(m)] = (n, ty, ln, bm)
     except sqlite3.Error:
         pass
     return out
+
+
+# ---- whale zones ----------------------------------------------------
+# Whale-watching boats transit out at fifteen knots and then crawl
+# around whatever they have found. The crawl is the signal: where a
+# favourite of that type slowed right down in the last few hours is
+# where the whales were, and if it is close enough it is worth going
+# to look.
+
+WHALE_TYPE = "whale watcher"   # the operator's own label, case-free
+WHALE_KT = 7.0                 # slower than this is working, not going
+WHALE_HOURS = 3.0              # how far back a sighting stays interesting
+WHALE_OFFSHORE_NM = 1.0        # how far off the breakwater she must be
+WHALE_MIN_FIXES = 2            # one slow report is a glitch, not a stop
+WHALE_MIN_S = 60               # and neither is a few seconds of it
+WHALE_GAP_S = 900
+# How long she has to stay above the threshold before it counts as
+# leaving rather than a stray reading. See the loop in whale_zones.
+WHALE_BREAK_S = 240              # a hole this long ends a run
+WHALE_THIN_NM = 0.005          # ~9 m: drop fixes closer than this
+
+# The federal breakwater, west to east, off the chart. North of this
+# is harbour, and boats slow down in there for pilots, for the gate,
+# for their own berth -- none of which is a whale.
+BREAKWATER = [(33.709264, -118.283897),
+              (33.704136, -118.268574),
+              (33.723767, -118.206226),
+              (33.723328, -118.136833)]
+
+
+def _nm_per_deg(lat):
+    """Nautical miles per degree of latitude and of longitude."""
+    return 60.0, 60.0 * math.cos(math.radians(lat))
+
+
+def _seg_nm(plat, plon, a, b):
+    """Distance from a point to the segment a-b, in nautical miles.
+
+    Flat earth. Over the eight miles this line spans the error is
+    under a metre and the test it feeds is a mile wide.
+    """
+    ky, kx = _nm_per_deg((a[0] + b[0]) / 2.0)
+    px, py = (plon - a[1]) * kx, (plat - a[0]) * ky
+    bx, by = (b[1] - a[1]) * kx, (b[0] - a[0]) * ky
+    l2 = bx * bx + by * by
+    t = 0.0 if l2 == 0 else max(0.0, min(1.0, (px * bx + py * by) / l2))
+    return math.hypot(px - t * bx, py - t * by)
+
+
+def breakwater_nm(lat, lon):
+    """How far off the breakwater, in nautical miles."""
+    return min(_seg_nm(lat, lon, a, b)
+               for a, b in zip(BREAKWATER, BREAKWATER[1:]))
+
+
+def inside_breakwater(lat, lon):
+    """Is this position on the harbour side of the line?
+
+    Read as a latitude for a given longitude, which works because the
+    vertices run strictly west to east.
+
+    The test is deliberately asymmetric at the ends, and the asymmetry
+    is geography rather than fudge. East of the line it is extended
+    along its last bearing, so Alamitos Bay and Belmont Shore -- north
+    of it, and more than a mile off it -- still read as harbour. West
+    of the first vertex it is not extended at all: that vertex is at
+    Point Fermin, the coast turns north from there, and the boats work
+    all the way up to Redondo. Carrying the line's bearing out west
+    would put it at 33.75N off Palos Verdes and quietly call that
+    whole stretch of open water "harbour".
+    """
+    pts = BREAKWATER
+    if lon < pts[0][1]:
+        return False                     # west of Point Fermin: open water
+    if lon >= pts[-1][1]:
+        a, b = pts[-2], pts[-1]
+    else:
+        a, b = next((p, q) for p, q in zip(pts, pts[1:])
+                    if p[1] <= lon < q[1])
+    if b[1] == a[1]:
+        return lat > max(a[0], b[0])
+    f = (lon - a[1]) / (b[1] - a[1])
+    return lat > a[0] + f * (b[0] - a[0])
+
+
+def whale_ok(lat, lon):
+    """Far enough off the breakwater, and on the seaward side of it."""
+    return (not inside_breakwater(lat, lon)
+            and breakwater_nm(lat, lon) >= WHALE_OFFSHORE_NM)
+
+
+def whale_zones(db_path, when=None, hours=WHALE_HOURS):
+    """Runs where a favourite whale watcher crawled, recently, offshore.
+
+    One zone per run. A boat that slows, speeds up and slows again has
+    found two things, or the same thing twice, and either way they are
+    two places to go and look -- so the runs are never merged.
+    """
+    now = time.time() if when is None else float(when)
+    lo = now - hours * 3600.0
+    try:
+        favs = favourite_mmsis(db_path)
+        labels = vessel_labels(db_path)
+    except Exception:
+        return {"ok": False, "reason": "no vessel list", "zones": []}
+    want = sorted(m for m, lab in labels.items()
+                  if (lab or "").strip().lower() == WHALE_TYPE
+                  and str(m) in favs)
+    if not want:
+        return {"ok": True, "t": now, "hours": hours, "watched": 0,
+                "zones": []}
+    if not os.path.exists(TRACK_DB):
+        return {"ok": True, "t": now, "hours": hours,
+                "watched": len(want), "zones": []}
+    zones = []
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % TRACK_DB, uri=True, timeout=5)
+        for m in want:
+            rows = c.execute(
+                "SELECT t, lat, lon, sog FROM ais_track"
+                " WHERE mmsi = ? AND t >= ? AND t <= ? ORDER BY t",
+                (m, int(lo), int(now))).fetchall()
+            # Each entry is (t, lat6, lon6, sog, slow). Fast fixes are
+            # kept in the run only to carry the outline along her
+            # actual path; they never count toward the thresholds and
+            # are trimmed off the ends.
+            run = []
+
+            def close_run(run):
+                slow_pts = [p for p in run if p[4]]
+                if len(slow_pts) < WHALE_MIN_FIXES:
+                    return
+                if slow_pts[-1][0] - slow_pts[0][0] < WHALE_MIN_S:
+                    return
+                # Draw between the first and last slow fix: an absorbed
+                # fast fix in the middle belongs in the outline, one
+                # hanging off the end is the start of her transit.
+                a = run.index(slow_pts[0])
+                b = run.index(slow_pts[-1])
+                body = run[a:b + 1]
+                zones.append({"mmsi": str(m),
+                              "from": slow_pts[0][0], "to": slow_pts[-1][0],
+                              # Degrees out, not the stored micro-degrees
+                              "pts": [[round(p[1] / 1e6, 6),
+                                       round(p[2] / 1e6, 6)] for p in body]})
+
+            def add(run, t, lat6, lon6, sog, slow):
+                """Append unless she has barely moved since the last one."""
+                if run:
+                    ky, kx = _nm_per_deg(lat6 / 1e6)
+                    d = math.hypot((lon6 / 1e6 - run[-1][2] / 1e6) * kx,
+                                   (lat6 / 1e6 - run[-1][1] / 1e6) * ky)
+                    if d < WHALE_THIN_NM:
+                        return
+                run.append((t, lat6, lon6, sog, slow))
+
+            prev_t = None
+            fast_from = None       # when the current fast spell began
+            for t, lat6, lon6, sog in rows:
+                lat, lon = lat6 / 1e6, lon6 / 1e6
+                slow = sog is not None and sog / 10.0 < WHALE_KT
+                offshore = whale_ok(lat, lon)
+                gap = prev_t is not None and (t - prev_t) > WHALE_GAP_S
+
+                if gap or not offshore:
+                    # A hole in the track, or she has gone inside the
+                    # line: either way this run is over.
+                    close_run(run); run = []; fast_from = None
+                    prev_t = t
+                    continue
+
+                if slow:
+                    fast_from = None
+                    add(run, t, lat6, lon6, sog, True)
+                else:
+                    # A spell above the threshold ends the run only
+                    # once it has lasted -- a lone fast sample in the
+                    # middle of a slow drift is noise, or a nudge
+                    # ahead, not her leaving. Real traffic from this
+                    # fleet reports about every three minutes, so one
+                    # stray 7.3 kt reading was cutting a twenty-minute
+                    # loiter into two pieces, each too short to draw,
+                    # and the whole thing vanished off the map.
+                    if fast_from is None:
+                        fast_from = t
+                    if t - fast_from >= WHALE_BREAK_S:
+                        close_run(run); run = []; fast_from = None
+                    elif run:
+                        add(run, t, lat6, lon6, sog, False)
+                prev_t = t
+            close_run(run)
+        c.close()
+    except sqlite3.Error as exc:
+        return {"ok": False, "reason": "track read failed: %s" % exc,
+                "zones": []}
+    zones.sort(key=lambda zz: zz["to"])
+    return {"ok": True, "t": now, "hours": hours, "watched": len(want),
+            "zones": zones}
 
 
 def _fleet_want(q):
@@ -11834,7 +12546,17 @@ def fleet_at(when, db_path, half=FLEET_HALF_S, want="moving", bbox=None):
     out = out[:cap]
     names = _fleet_names(db_path, [int(v["mmsi"]) for v in out])
     for v in out:
-        v["name"] = names.get(int(v["mmsi"])) or v["mmsi"]
+        n, ty, ln, bm = names.get(int(v["mmsi"])) \
+            or (None, None, None, None)
+        v["name"] = n or v["mmsi"]
+        # Same two extras the live fleet sends, so a scrubbed-to
+        # moment draws and reads exactly like the present.
+        if ty is not None:
+            v["type"] = ty
+        if ln:
+            v["len"] = ln
+        if bm:
+            v["beam"] = bm
     return {"ok": True, "t": when, "half": half, "want": want,
             "truncated": truncated, "vessels": out}
 
@@ -13253,6 +13975,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             out["ok"] = True
             self._send(200, json.dumps(out).encode(), "application/json")
+            return
+
+        if path == "/api/whale":
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            t = (q.get("t") or [""])[0].strip()
+            try:
+                when = float(t) if t else None
+            except ValueError:
+                when = None
+            self._send(200,
+                       json.dumps(whale_zones(self.data.db_path,
+                                              when=when)).encode(),
+                       "application/json")
             return
 
         if path == "/api/fleet_at":

@@ -397,14 +397,21 @@ def bearing_deg(a_lat, a_lon, b_lat, b_lon):
     return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
 
 
-def compile_vessels(rows):
+def compile_vessels(rows, favourites=()):
     """rows: (mmsi, name, lat, lon, pos_age_s[, sog]). Longest name
     first, so a vessel called GEM can never claim a transmission that
     said GEM SAPPHIRE.
 
     Speed is optional: a caller still using the five-column query
     keeps working, and its tags simply carry no drift.
+
+    `favourites` is the operator's pinned MMSIs. Every guard in here
+    that exists to ask "can this word really be a boat name" is
+    answered for them: the operator has already said it is. See
+    match_all. Accepts ints or strings; both are compared as strings
+    because the favourites table holds INTEGER and callers vary.
     """
+    favs = {str(f) for f in (favourites or ())}
     out = []
     for row in rows:
         mmsi, name, lat, lon, age = row[:5]
@@ -415,7 +422,7 @@ def compile_vessels(rows):
         # name: the operator wants to see what the feed calls her.
         core = _core(name)
         out.append({"mmsi": mmsi, "name": name, "core": core,
-                    "lat": lat, "lon": lon,
+                    "lat": lat, "lon": lon, "fav": str(mmsi) in favs,
                     "pos_age_s": age, "sog": sog, "words": _words(core),
                     "re": re.compile(r"\b%s\b" % re.escape(core), re.I)})
     out.sort(key=lambda v: -len(v["name"]))
@@ -481,6 +488,16 @@ def squash_initialisms(t):
 # address position. See the header for the measurement, and for why
 # single-word names are excluded from this rule entirely.
 ANYWHERE_MAX = 50
+# A pinned vessel is exempt from the guards that judge whether a word
+# can be a name -- but the no-cue "anywhere" rule has the least
+# evidence behind it of any rule here, so it keeps a length floor.
+# Measured over three days of log: without it a four-letter favourite
+# (DOUG) picked up two tags from garbled traffic -- "What about so
+# Doug?" and "Robin J. Light Doug Albound" -- while TRIUMPHANT and
+# ELIZABETH C kept every one of theirs. The hail-backed rules have no
+# floor for a favourite; this is only for a bare name with nothing
+# around it.
+FAV_ANYWHERE_MIN = 7
 
 
 def match_all(transcript, vessels, limit=4):
@@ -513,7 +530,17 @@ def match_all(transcript, vessels, limit=4):
         return any(a < y and b > x for x, y in claimed)
 
     for v in vessels:                      # longest name first
-        if (v["name"].strip().lower() not in PLACE_OK
+        # A favourite skips every guard whose job is to decide whether
+        # a word can be a boat name at all -- this one, COMMON, and
+        # the two rarity vetoes. The operator pinned her; that IS the
+        # answer those guards are guessing at, and guessing wrong was
+        # costing real tags (TRIUMPHANT sits in COMMON and could not
+        # be tagged however plainly she was named). The structural
+        # rules below are untouched: she still has to be addressed,
+        # hailed or named outright, so this widens which words count
+        # as names, not where a name may appear.
+        fav = v.get("fav")
+        if (not fav and v["name"].strip().lower() not in PLACE_OK
                 and any(w.lower() in PLACES for w in v["words"])):
             continue
         first = None
@@ -548,25 +575,33 @@ def match_all(transcript, vessels, limit=4):
                 if hail:
                     if len(v["words"]) >= 2:
                         rule = "multiword + hail"
-                    elif v["words"][0].lower() in COMMON:
+                    elif not fav and v["words"][0].lower() in COMMON:
                         continue
-                    elif len(v["name"]) >= 6:
+                    elif fav or len(v["name"]) >= 6:
                         rule = "distinctive + hail"
-                elif len(v["words"]) >= 2:
+                elif (len(v["words"]) >= 2
+                      or (fav and len(v["core"]) >= FAV_ANYWHERE_MIN)):
                     # Distinctive enough to stand on its own anywhere in
                     # the sentence. Multi-word only: one rare word is not
                     # evidence that it is being used as a name, and the
                     # measurement is emphatic -- HAMMER took eleven
                     # transmissions about a claw hammer.
+                    # The multi-word restriction here says "one rare
+                    # word is not evidence that it is being used as a
+                    # name". For a favourite it is: the operator
+                    # supplied exactly that evidence.
                     _r = span_rarity(transcript[m.start():m.end()])
-                    if _r is not None and _r <= ANYWHERE_MAX:
-                        rule = "distinctive anywhere"
+                    if fav or (_r is not None and _r <= ANYWHERE_MAX):
+                        rule = "favourite anywhere" if fav \
+                               and len(v["words"]) < 2 \
+                               else "distinctive anywhere"
                     else:
                         continue
                 else:
                     continue
-            if rule and (span_rarity(transcript[m.start():m.end()])
-                         or 0) >= RARITY_EXACT:
+            if (rule and not fav
+                    and (span_rarity(transcript[m.start():m.end()])
+                         or 0) >= RARITY_EXACT):
                 # Ordinary speech that happens to spell a name.
                 rule = None
             if not rule:
@@ -585,8 +620,8 @@ def match_all(transcript, vessels, limit=4):
             # Requires WORD_FREQ: the rarity gate below is the only
             # reason this is safe to run at all, so no table, no fuzzy.
             span = _fuzzy_span(transcript, v)
-            if span and (span_rarity(transcript[span[0]:span[1]])
-                         or 0) >= RARITY_FUZZY:
+            if span and not fav and (span_rarity(transcript[span[0]:span[1]])
+                                     or 0) >= RARITY_FUZZY:
                 # Ordinary speech, not a mangled name: "we will" is
                 # not WET WILLY and "Good evening sir" is not
                 # EVENING STAR.
