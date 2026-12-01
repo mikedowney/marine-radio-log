@@ -6,26 +6,29 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='none' stroke='%237FB2C4' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M16 29V12'/%3E%3Cpath d='M10.5 6.5a9 9 0 0 0 0 11'/%3E%3Cpath d='M21.5 6.5a9 9 0 0 1 0 11'/%3E%3Cpath d='M6.5 3a14 14 0 0 0 0 18'/%3E%3Cpath d='M25.5 3a14 14 0 0 1 0 18'/%3E%3C/g%3E%3Ccircle cx='16' cy='9' r='3' fill='%237FB2C4'/%3E%3C/svg%3E">
 <title>Radio Log — user's manual</title>
 <style>
+  /* The log page's palette, to the value. These pages are part of the
+     same application and should not look like a different one; the
+     light variant that used to live here followed the desktop's
+     preference and so went white beside a dark map. */
   :root {
-    --ground:#101A1F; --panel:#16242B; --panel-2:#1D2F38;
-    --text:#DCE6EA; --dim:#8FA3AC; --dimmer:#6C838D;
-    --line:#24383F; --accent:#7FB2C4; --warn:#E0A458; --bad:#D9776A;
-    --code-bg:#0C161A;
+    --ground:#101A1F; --panel:#16242B; --panel-2:#1B2D35;
+    --text:#DCE7EA; --dim:#7C949D; --dimmer:#55696F;
+    --line:#24373F; --rule:#24373F; --accent:#7FB2C4;
+    --warn:#E0A458; --bad:#D9776A; --code-bg:#0C161A;
+    color-scheme: dark;
   }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) {
-      --ground:#FBFAF8; --panel:#FFFFFF; --panel-2:#F2F0EC;
-      --text:#1F2A2E; --dim:#5A6B73; --dimmer:#7C8C94;
-      --line:#E2DED7; --accent:#2C6D85; --warn:#9A6215; --bad:#A63D2E;
-      --code-bg:#F4F2EE;
-    }
-  }
-  :root[data-theme="light"] {
-    --ground:#FBFAF8; --panel:#FFFFFF; --panel-2:#F2F0EC;
-    --text:#1F2A2E; --dim:#5A6B73; --dimmer:#7C8C94;
-    --line:#E2DED7; --accent:#2C6D85; --warn:#9A6215; --bad:#A63D2E;
-    --code-bg:#F4F2EE;
-  }
+
+  /* The one header row these pages get: menu, title, and the way
+     across to the other manual. The old block of title, strapline and
+     two explanatory paragraphs cost a third of the first screen. */
+  .docbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+    padding:8px 0 9px; margin:0 0 18px; border-bottom:1px solid var(--line);
+    position:sticky; top:0; z-index:50; background:var(--ground); }
+  .docbar h1 { margin:0; font-size:16px; font-weight:600; border:none;
+    padding:0; letter-spacing:.2px; }
+  .docbar .meta { margin:0; }
+  .docbar .sp { flex:1 1 auto; }
+  @media (max-width:620px) { .docbar .meta { display:none; } }
 
   figure.shot { margin:0 0 22px; }
   figure.shot img {
@@ -44,7 +47,40 @@
     font:16px/1.65 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
     -webkit-text-size-adjust:100%;
   }
-  .wrap { max-width:860px; margin:0 auto; padding:34px 16px 90px; }
+  .wrap { max-width:1500px; margin:0 auto; padding:0 16px 90px;
+    display:grid; gap:0 38px; align-items:start;
+    grid-template-columns:minmax(0,1fr); }
+  @media (min-width:1000px) {
+    /* Contents at the left, prose at a width you can read, the pair
+       centred: a manual stretched to 2500px is using the screen and
+       unreadable at the same time. */
+    /* The column takes the window; the measure is kept on the text
+       itself rather than by narrowing the page. A screenshot of a
+       1400px interface shrunk into a 740px column is unreadable, and
+       that is most of what these manuals are made of. */
+    .wrap { grid-template-columns:238px minmax(0,1fr); }
+    .wrap > .docbar { grid-column:1 / -1; }
+    /* The sidebar spans every row rather than occupying one: sharing a
+       row with the first heading gave that heading the sidebar's height
+       and opened 400px of blank page under it. align-self keeps it at
+       the top of that span so sticky has somewhere to stick. */
+    .wrap > .docbar { grid-row:1; }
+    .wrap > nav.toc { grid-column:1; grid-row:2; align-self:start;
+      position:sticky; top:62px;
+      max-height:calc(100vh - 76px); overflow:auto; }
+    .wrap > main.doc { grid-column:2; grid-row:2; min-width:0; }
+    /* Prose keeps a readable line; figures, tables, code and the
+       callout boxes take the whole column. */
+    main.doc > p, main.doc > ul, main.doc > ol, main.doc > h2,
+    main.doc > h3, main.doc > h4, main.doc > blockquote,
+    main.doc > .note, main.doc > dl { max-width:82ch; }
+    main.doc > figure, main.doc > figure.shot, main.doc > table,
+    main.doc > pre, main.doc > .chain { max-width:none; }
+    main.doc > figure img { width:100%; }
+    /* The first heading should line up with the top of the contents
+       box, not sit a section-gap below it. */
+    main.doc > h2:first-child { margin-top:0; padding-top:0; border-top:0; }
+  }
 
   header { border-bottom:1px solid var(--line); padding-bottom:20px; margin-bottom:26px; }
   h1 { font-size:27px; margin:0 0 6px; letter-spacing:-.01em; font-weight:600; }
@@ -90,17 +126,21 @@
   .note b, .warn-box b { display:block; margin-bottom:4px; font-size:13px;
     letter-spacing:.03em; text-transform:uppercase; color:var(--dim); }
 
-  nav {
+  nav.toc {
     background:var(--panel); border:1px solid var(--line); border-radius:9px;
     padding:16px 20px; margin-bottom:12px;
   }
-  nav h2 { border:none; margin:0 0 9px; padding:0; font-size:13px;
+  nav.toc h2 { border:none; margin:0 0 9px; padding:0; font-size:13px;
     letter-spacing:.04em; text-transform:uppercase; color:var(--dim); }
-  nav ol { margin:0; padding-left:20px; column-gap:28px; }
-  @media (min-width:620px) { nav ol { columns:2; } }
-  nav li { margin-bottom:3px; break-inside:avoid; }
-  nav a { text-decoration:none; }
-  nav a:hover { text-decoration:underline; }
+  nav.toc ol { margin:0; padding-left:20px; column-gap:28px; }
+  @media (min-width:620px) and (max-width:999px) { nav ol { columns:2; } }
+  /* Which section you are actually in, kept in step by the script at
+     the foot of the page. */
+  nav.toc a.on { color:var(--accent); font-weight:600; }
+  nav.toc li { transition:none; }
+  nav.toc li { margin-bottom:3px; break-inside:avoid; }
+  nav.toc a { text-decoration:none; }
+  nav.toc a:hover { text-decoration:underline; }
 
   .chain { font-size:13.5px; line-height:2.0; }
   .chain span { background:var(--panel-2); border:1px solid var(--line);
@@ -115,27 +155,34 @@
      so the guide stays cheap to open over a metered uplink. A copy
      without the folder shows the captions instead. */
   figure { margin:22px 0; }
+  /* Screenshots taken on a phone are portrait and would otherwise be
+     blown up to the full width of the column. */
+  figure.phone img, main.doc > figure.phone img {
+    width:auto; max-width:430px; margin-left:auto; margin-right:auto; }
+  figure.phone figcaption { max-width:430px; margin-left:auto;
+    margin-right:auto; }
   figure img { display:block; max-width:100%; height:auto; border-radius:6px;
     border:1px solid var(--line); background:var(--panel-2); }
   figcaption { color:var(--dimmer); font-size:13px; margin-top:7px;
     line-height:1.5; }
 </style>
 
+</head>
 <body>
 <div class="wrap">
 
-<header>
-  <h1>Radio Log &mdash; User's Manual</h1>
-  <p class="sub">What the log shows you, what the map is for, and how to get
-     a recording out of it before it disappears.</p>
-  <p class="meta">For using the thing &middot; last revised
-     21 November 2026</p>
-  <p class="meta"><a href="/internals">Technical manual &rarr;</a> &mdash; the
-     signal path, the decoders, the configuration and the reasoning. Go there
-     if you are changing the code.</p>
-</header>
+<div class="docbar">
+  <!-- webui.py writes the navigation menu in here when it serves this
+       file. Opened straight off disk the comment is all there is, which
+       is intended: the manual still reads on its own. -->
+  <!--NAV-->
+  <h1>User's manual</h1>
+  <span class="sp"></span>
+  <span class="meta">revised 1 December 2026</span>
+  <a href="/internals">Technical manual &rarr;</a>
+</div>
 
-<nav>
+<nav class="toc">
   <h2>Contents</h2>
   <ol>
     <li><a href="#what">What it does</a></li>
@@ -144,12 +191,15 @@
     <li><a href="#map">The map</a></li>
     <li><a href="#ais">Vessels around you</a></li>
     <li><a href="#taking">Taking traffic away</a></li>
+    <li><a href="#sharing">Sharing the log with someone else</a></li>
     <li><a href="#brief">The AI brief</a></li>
     <li><a href="#thermal">The thermal report</a></li>
     <li><a href="#readability">What the percentage actually measures</a></li>
     <li><a href="#wrong">When something looks wrong</a></li>
   </ol>
 </nav>
+
+<main class="doc">
 
 <!-- ========================================================= -->
 <h2 id="what">1. What it does</h2>
@@ -187,9 +237,29 @@ letting go of the button.</p>
 <p>Newest is first. The page refreshes itself, so leave it open and it stays
 current.</p>
 
-<figure><img src="docs/main_screen.jpg" loading="lazy" alt="The log. Channels across the top with their counts, filters above them, and the traffic below, newest first.">
-<figcaption>The log. Channels across the top with their counts, filters above them, and the traffic below, newest first.</figcaption></figure>
+<figure><img src="docs/main_screen.jpg" loading="lazy" alt="The log with its settings panel open: the menu button at top left, the quality and length sliders, the channel legend with its counts, and the traffic below, newest first.">
+<figcaption>The log with its settings panel open. The menu button sits at the
+top left of every page; below it the sliders, the channel legend with its
+counts, and the traffic, newest first.</figcaption></figure>
 
+
+<h3 id="menu">Moving between pages</h3>
+
+<p>Every page carries the same menu, top left, behind the <b>&#9776;</b>
+button. It lists everything the station can show you &mdash; the log, the
+search, the map, the vessel list, the AI brief, the export page, the usage
+figures and both manuals &mdash; and it marks the page you are on, so the menu
+doubles as the title of the screen. There is nothing else to learn: whatever
+page you are looking at, the way to any other one is in the same place.</p>
+
+<figure><img src="docs/nav_menu.jpg" loading="lazy" alt="The menu open over the map, listing every page, with the page you are on marked and the chart credit at its foot.">
+<figcaption>The menu, open. The current page is marked, and entries that do
+not apply are simply absent.</figcaption></figure>
+
+<p>Entries appear only when they mean something. A station with no AIS
+receiver shows no <b>AIS</b> and no <b>Map</b>; the usage figures are there
+for you on the boat and on your own network, but not for someone you have
+sent the link to.</p>
 
 <h3 id="row">Reading a message</h3>
 
@@ -209,7 +279,7 @@ current.</p>
       <td>The channel name.</td></tr>
   <tr><td><code>93%</code></td>
       <td>How clearly it came through. Not volume &mdash; see
-          <a href="#readability">&sect;9</a>.</td></tr>
+          <a href="#readability">&sect;10</a>.</td></tr>
   <tr><td>A vessel name</td>
       <td>The transmission was matched to a vessel AIS can see, with her range
           and bearing. Tap it to follow her. See
@@ -312,9 +382,9 @@ same log.</p>
           recordings away at once as a single zip.</td></tr>
 </table>
 
-<p>The panel also holds the links to the other pages: <b>Search</b>,
-<b>AI brief</b>, <b>Export</b>, <b>Usage</b>, <b>AIS</b>, <b>Map</b>, this
-guide, and <b>Top</b>.</p>
+<p>The links to the other pages used to live in here. They are in the
+<b>&#9776;</b> menu now &mdash; see <a href="#menu">moving between
+pages</a>.</p>
 
 <div class="warn-box">
   <b>Filters hide, they never delete</b>
@@ -389,8 +459,8 @@ bookmarked or sent to somebody.</p>
 <!-- ========================================================= -->
 <h2 id="map">4. The map</h2>
 
-<p>Where the radio and the AIS meet. Reached from <b>Map</b> in the settings
-panel.</p>
+<p>Where the radio and the AIS meet. Reached from <b>Map</b> in the
+<b>&#9776;</b> menu.</p>
 
 <figure><img src="docs/map_vessels.jpg" loading="lazy" alt="Vessels mode with one selected: her track drawn and coloured by speed, the fleet around her, and the side log following the same traffic.">
 <figcaption>Vessels mode with one selected: her track drawn and coloured by speed, the fleet around her, and the side log following the same traffic.</figcaption></figure>
@@ -414,6 +484,20 @@ panel.</p>
 <p>Click a vessel to draw her track. The colours along it are her speed, and a
 dashed section is a gap in reception rather than a leg she actually sailed
 &mdash; the receiver simply did not hear her for a while.</p>
+
+<h3 id="here">Where you are</h3>
+
+<p>The <b>&#9678;</b> button asks the device in your hand for its own position
+and drops a blue dot on the chart. Nothing leaves the browser: the position is
+not sent to the station, not written down, and forgotten when you close the
+page. Once the dot is placed, selecting a vessel gives her distance from
+<em>you</em> as well as from the boat &mdash; which is what you want standing
+on deck with a phone, and the only way to get a range at all when you are
+reading the log from somewhere other than the boat.</p>
+
+<figure class="phone"><img src="docs/map_here.jpg" loading="lazy" alt="The map on a phone with the blue you-are-here dot placed and a selected vessel giving her distance from it.">
+<figcaption>The map on a phone after pressing &#9678;. The selected vessel's
+distance is measured from the phone.</figcaption></figure>
 
 <h3 id="marks">What a mark tells you</h3>
 
@@ -656,8 +740,8 @@ desktop; on a phone, where there is no hover, a tap does both jobs at once
 <!-- ========================================================= -->
 <h2 id="ais">5. Vessels around you</h2>
 
-<p><b>AIS</b> in the settings panel lists everything the receiver can see,
-nearest first, with range and bearing from the boat.</p>
+<p><b>AIS</b> in the <b>&#9776;</b> menu lists everything the receiver can
+see, nearest first, with range and bearing from the boat.</p>
 
 <figure><img src="docs/ais_targets.jpg" loading="lazy" alt="The AIS page. Favourites sort to the top, each showing the type name its owner gave it rather than the code it broadcasts.">
 <figcaption>The AIS page. Favourites sort to the top, each showing the type name its owner gave it rather than the code it broadcasts.</figcaption></figure>
@@ -676,6 +760,11 @@ everything she has said; tapping her position opens her on the map.</p>
 last 96 hours</b> brings back everyone heard in the last four days, with the
 real age of each fix shown, so you can tell a current position from a stale
 one.</p>
+
+<p>The <b>&#9678;</b> button above the list does what it does on the map: it
+asks the device for its position and re-measures every range and bearing from
+there instead of from the boat. The subtitle changes to say so, so there is
+never any doubt about which one you are reading.</p>
 
 <h3 id="favourites">Favourites</h3>
 
@@ -765,7 +854,51 @@ logged, not just the ones still playable. Audio is a separate matter &mdash;
 the recording is gone long before the transcript is.</p>
 
 <!-- ========================================================= -->
-<h2 id="brief">7. The AI brief</h2>
+<h2 id="sharing">7. Sharing the log with someone else</h2>
+
+<p>The log can be reached from outside the boat's own network by sending
+somebody the link. They get the same pages you do, with two differences, and
+both are deliberate.</p>
+
+<p><b>They cannot change anything.</b> Corrections, favourites, custom type
+names, the button that generates a new AI brief &mdash; all of it is read-only
+for a guest. The pages render in full; the controls simply do not write.
+Briefs already written are theirs to read.</p>
+
+<p><b>They are not told where the boat is.</b> The position is taken out of
+every page and every underlying feed before it leaves the station: no home
+marker on the chart, no coordinates on the log, and &mdash; just as important
+&mdash; no range or bearing to any vessel. A distance and a bearing to a boat
+whose own position is on the same screen would give yours away exactly, so
+those go too.</p>
+
+<figure class="phone"><img src="docs/guest_log.jpg" loading="lazy" alt="The log as a guest sees it, reading 'No home position set' where the position would be.">
+<figcaption>The log as a guest sees it. Everything is there except the
+boat.</figcaption></figure>
+
+<p>On the vessel list the same rule shows up as dashes where the ranges would
+be, and a greyed-out <b>within 5 nm</b> tile: there is no reference point to
+measure from. The remedy is the <b>&#9678;</b> button described above. A guest
+who presses it supplies a reference point of their own, and the list fills in
+with ranges and bearings from wherever <em>they</em> are standing.</p>
+
+<figure class="phone"><img src="docs/guest_ais_before.jpg" loading="lazy" alt="A guest's vessel list before pressing the position button: dashes instead of ranges, and the distance filter greyed out.">
+<figcaption>Before. No reference point, so no ranges, and the distance tile
+has nothing to filter on.</figcaption></figure>
+
+<figure class="phone"><img src="docs/guest_ais_after.jpg" loading="lazy" alt="The same list after pressing the position button: ranges and bearings filled in, measured from the guest's own device.">
+<figcaption>After. The subtitle reads <i>range and bearing from this
+device</i>, and the distances are from the guest's phone.</figcaption></figure>
+
+<div class="warn-box">
+  <b>The link is the key</b>
+  <p>There is no password on any of this. Anyone holding the link can read the
+  log, so treat the link as you would a key. Remember too that what is in the
+  log is other people's conversations as much as your own.</p>
+</div>
+
+<!-- ========================================================= -->
+<h2 id="brief">8. The AI brief</h2>
 
 <p><b>AI brief</b> asks a language model to read the last day of traffic and
 write a short summary &mdash; what the Coast Guard has been broadcasting,
@@ -796,7 +929,7 @@ have seen it.</p>
 works at anchor with no connectivity at all.</p>
 
 <!-- ========================================================= -->
-<h2 id="thermal">8. The thermal report</h2>
+<h2 id="thermal">9. The thermal report</h2>
 
 <figure><img src="docs/thermal.jpg" loading="lazy" alt="The thermal report: SoC temperature, fan speed and message rate on one axis, so a quiet hour reads as quiet traffic or a hot box.">
 <figcaption>The thermal report: SoC temperature, fan speed and message rate on one axis, so a quiet hour reads as quiet traffic or a hot box.</figcaption></figure>
@@ -811,7 +944,7 @@ dropping audio, and the log shows <b>THROTTLED</b> while that is happening.
 Recording continues; the text simply arrives late.</p>
 
 <!-- ========================================================= -->
-<h2 id="readability">9. What the percentage actually measures</h2>
+<h2 id="readability">10. What the percentage actually measures</h2>
 
 <p>The figure beside each channel name is <em>readability</em> &mdash; how
 speech-like the recording is &mdash; not how strong the signal was.</p>
@@ -832,7 +965,7 @@ whether the transmitter was close.</p>
 </div>
 
 <!-- ========================================================= -->
-<h2 id="wrong">10. When something looks wrong</h2>
+<h2 id="wrong">11. When something looks wrong</h2>
 
 <table>
   <tr><th>What you see</th><th>What it usually is</th></tr>
@@ -869,12 +1002,51 @@ decoders work, how to change the configuration &mdash; is in the
 <a href="/internals">technical manual</a>.</p>
 
 <footer>
-  <p>Radio Log &middot; user's manual &middot; revised 21 November 2026.</p>
+  <p>Radio Log &middot; user's manual &middot; revised 1 December 2026.</p>
   <p><a class="toplink" href="/internals">Technical manual &rarr;</a>
      &nbsp;&middot;&nbsp;
      <a class="toplink" href="/">&larr; back to the log</a></p>
 </footer>
 
+</main>
 </div>
+<script>
+/* Which section the contents list should be showing as current. An
+   observer rather than a scroll handler: it fires only when a heading
+   crosses the line, not on every pixel of a long manual. */
+(function () {
+  var links = [].slice.call(document.querySelectorAll('nav.toc ol a'));
+  if (!links.length || !window.IntersectionObserver) { return; }
+  var byId = {}, heads = [];
+  links.forEach(function (a) {
+    var id = a.getAttribute('href').slice(1);
+    var h = document.getElementById(id);
+    if (h) { byId[id] = a; heads.push(h); }
+  });
+  var seen = {};
+  var mark = function () {
+    var best = null;
+    heads.forEach(function (h) { if (seen[h.id]) { best = h.id; } });
+    if (!best) {
+      // Nothing has gone past the top yet: the first one is where we are.
+      for (var i = 0; i < heads.length; i++) {
+        if (heads[i].getBoundingClientRect().top < window.innerHeight) {
+          best = heads[i].id; break;
+        }
+      }
+    }
+    links.forEach(function (a) { a.classList.remove('on'); });
+    if (best && byId[best]) { byId[best].classList.add('on'); }
+  };
+  var obs = new IntersectionObserver(function (es) {
+    es.forEach(function (e) {
+      seen[e.target.id] = e.boundingClientRect.top < 0 || e.isIntersecting;
+    });
+    mark();
+  }, {rootMargin: '0px 0px -80% 0px', threshold: 0});
+  heads.forEach(function (h) { obs.observe(h); });
+  mark();
+})();
+</script>
 </body>
 </html>
