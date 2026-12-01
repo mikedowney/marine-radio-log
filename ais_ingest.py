@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS ais_targets (
     mmsi        INTEGER PRIMARY KEY,
     name        TEXT,
     ship_type   INTEGER,
+    length      INTEGER,   -- metres, from the static message's
+    beam        INTEGER,   -- bow+stern and port+starboard fields
     lat         REAL,
     lon         REAL,
     sog         REAL,
@@ -116,6 +118,8 @@ CREATE TABLE IF NOT EXISTS ais_vessel (
     mmsi        INTEGER PRIMARY KEY,
     name        TEXT,
     ship_type   INTEGER,
+    length      INTEGER,
+    beam        INTEGER,
     first_seen  TEXT,
     last_seen   TEXT
 );
@@ -232,7 +236,11 @@ def migrate(db):
     # reaches a database that already exists. message_vessel carried sog
     # in the schema and not in the file, and every tag pass failed on it.
     for _tab, _want in (("message_vessel", (("sog", "REAL"),)),
-                        ("dsc_vessel", (("sog", "REAL"),))):
+                        ("dsc_vessel", (("sog", "REAL"),)),
+                        ("ais_targets", (("length", "INTEGER"),
+                                         ("beam", "INTEGER"))),
+                        ("ais_vessel", (("length", "INTEGER"),
+                                        ("beam", "INTEGER")))):
         try:
             _got = {r[1] for r in db.execute("PRAGMA table_info(%s)" % _tab)}
         except sqlite3.Error:
@@ -484,6 +492,13 @@ class Ingest:
             self.stats["name"] += 1
         if d.get("ship_type") is not None:
             rec["ship_type"] = d["ship_type"]
+        # Only when present. A position report carries no dimensions,
+        # and writing None over a size we already hold would lose it
+        # until her next static message six minutes later.
+        if d.get("length"):
+            rec["length"] = d["length"]
+        if d.get("beam"):
+            rec["beam"] = d["beam"]
         if d.get("lat") is not None:
             rec.update(lat=d["lat"], lon=d["lon"], sog=d.get("sog"),
                        cog=d.get("cog"), pos_at=iso(acq) if acq else iso())
@@ -527,17 +542,23 @@ class Ingest:
             # would multiply this table's traffic to the card for
             # nothing. COALESCE so a later sighting that carries only a
             # type cannot blank a name we already have.
-            if r.get("name") or r.get("ship_type") is not None:
+            if (r.get("name") or r.get("ship_type") is not None
+                    or r.get("length")):
                 self.db.execute(
                     "INSERT INTO ais_vessel"
-                    " (mmsi, name, ship_type, first_seen, last_seen)"
-                    " VALUES (?,?,?,?,?)"
+                    " (mmsi, name, ship_type, length, beam,"
+                    "  first_seen, last_seen)"
+                    " VALUES (?,?,?,?,?,?,?)"
                     " ON CONFLICT(mmsi) DO UPDATE SET"
                     "   name = COALESCE(excluded.name, ais_vessel.name),"
                     "   ship_type = COALESCE(excluded.ship_type,"
                     "                        ais_vessel.ship_type),"
+                    "   length = COALESCE(excluded.length,"
+                    "                     ais_vessel.length),"
+                    "   beam = COALESCE(excluded.beam, ais_vessel.beam),"
                     "   last_seen = excluded.last_seen",
                     (mmsi, r.get("name"), r.get("ship_type"),
+                     r.get("length"), r.get("beam"),
                      r.get("seen_at") or iso(), r.get("seen_at") or iso()))
         if self.track:
             # OR REPLACE, not IGNORE: the same report reaches us twice
@@ -658,7 +679,17 @@ class Tagger:
             " sog"
             " FROM ais_targets WHERE name IS NOT NULL AND lat IS NOT NULL"
             " AND pos_at >= ?", (cut,)).fetchall()
-        self._ves = M.compile_vessels(rows)
+        # The operator's pinned hulls. They are exempt from the guards
+        # that judge whether a word can be a name -- see compile_vessels.
+        # Read here rather than cached separately: it rides the same
+        # VESSEL_CACHE_S as the list it annotates, so pinning a vessel
+        # takes effect within the minute.
+        try:
+            favs = [r[0] for r in
+                    self.db.execute("SELECT mmsi FROM ais_favourite")]
+        except sqlite3.Error:
+            favs = []          # no table yet: behave exactly as before
+        self._ves = M.compile_vessels(rows, favs)
         self._ves_at = now
         return self._ves
 

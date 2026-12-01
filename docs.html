@@ -405,7 +405,8 @@ panel.</p>
       vessel was standing when she spoke. Click one to read what was said
       around it.</li>
   <li><b>Vessels</b> &mdash; everything currently moving, as an arrow pointing
-      the way she is heading, coloured by speed. This is what opens by
+      the way she is heading, coloured by speed and sized by how long she
+      actually is. This is what opens by
       default. Everything <em>not</em> moving can be brought in as well;
       see <a href="#allv">showing everything</a> below.</li>
 </ul>
@@ -413,6 +414,35 @@ panel.</p>
 <p>Click a vessel to draw her track. The colours along it are her speed, and a
 dashed section is a gap in reception rather than a leg she actually sailed
 &mdash; the receiver simply did not hear her for a while.</p>
+
+<h3 id="marks">What a mark tells you</h3>
+
+<p>An arrow carries three things at once. It points where she is heading. Its
+colour is her speed, against the scale in the corner of the map. And its size
+is how long she really is, so a container ship and a runabout are not the same
+mark.</p>
+
+<p>The length is the vessel's own figure, not a guess from her type: every AIS
+station broadcasts its dimensions along with its name, every few minutes. The
+scale is a gentle one &mdash; doubling a vessel's length adds a fixed step to
+her mark rather than doubling it &mdash; because a straight scale would make a
+container ship forty times a dinghy, and squeeze everything from a dinghy to a
+tug into a difference you cannot see. That small end is where a harbour spends
+most of its time, so it is the end worth keeping legible.</p>
+
+<p>Not every vessel sends her dimensions, and one that has not drawn at the
+same middling size marks have always been. An unknown boat should look
+unknown rather than be guessed at in either direction.</p>
+
+<p>Hovering a mark gives you the rest of it: her name, what she is, how big,
+her speed and heading, how far off she is and how old the fix is. If you have
+given her <a href="#customtype">your own name for her type</a>, that is what you
+see rather than the one she broadcasts.</p>
+
+<figure><img src="docs/map_vessel_sizes.jpg" loading="lazy" alt="A tanker's mark, much larger than the small craft around her, with her details on hover: Tanker, 333 m by 60 m, 11.2 kt.">
+<figcaption>Size is the vessel's real length. Hovering gives the rest &mdash;
+here a 333&nbsp;m tanker twelve miles out, among small craft drawn at a
+fraction of her size.</figcaption></figure>
 
 <p>The <b>Window</b> dropdown in the bar chooses how far back the map
 looks &mdash; an hour, six hours, then half-day steps out to a fortnight,
@@ -452,6 +482,11 @@ the heavy view, worth asking for rather than arriving in. A favourite still
 only gets her ring while she is making way, so turning this on does not
 light up every pinned boat in the marina.</p>
 
+<figure><img src="docs/map_all_targets.jpg" loading="lazy" alt="The map with the anchor toggle lit: moving vessels as coloured arrows, everything at rest as small grey dots filling the harbour.">
+<figcaption>With the <b>&#9875;</b> toggle lit, everything at rest comes in as
+grey dots &mdash; the harbour fills up, and the arrows are still the ones
+going somewhere.</figcaption></figure>
+
 <p>It is a desktop control. On a phone the map is too small for it to be
 anything but a mess.</p>
 
@@ -482,6 +517,10 @@ on purpose.</p>
 hours&rdquo;, counted back from now. The last one, <b>Custom range&hellip;</b>,
 is not: it opens a small panel where you set a start and an end, and the map
 shows exactly that stretch.</p>
+
+<figure><img src="docs/map_custom_range.jpg" loading="lazy" alt="The custom range panel: a From and a To field, a note saying how far back the data goes, and Cancel and Apply buttons.">
+<figcaption>The custom range panel. It tells you how far back it can
+go.</figcaption></figure>
 
 <p>The timeline changes with it. The slider now runs from your start to your
 end rather than from some hours ago to now, so dragging it covers the period
@@ -538,6 +577,10 @@ about which one you are about to land on. That message is marked in the list
 as well, in the same purple as the button, so the pair reads as one thing:
 the button says a time, and the purple row is the message at it.</p>
 
+<figure><img src="docs/map_sync_time.jpg" loading="lazy" alt="The map scrubbed back to 14:10:57, with the Sync Time button naming that moment and the matching message highlighted in purple in the log.">
+<figcaption>The clock moved to the moment that message was keyed. The button
+names the time; the purple row is the message at it.</figcaption></figure>
+
 <p>It exists because the slider cannot do this by hand. The handle has a
 thousand steps across the whole window, which is about a minute and a half per
 step at 24 hours and twenty minutes per step at a fortnight, so the exact
@@ -548,6 +591,67 @@ putting the clock somewhere near it and saying nothing.</p>
 <p>It is a desktop control: on a phone the log is three or four rows of a
 short screen, and &ldquo;the message in the middle&rdquo; is barely a
 choice.</p>
+
+<h3 id="whale">Where the whale boats have been</h3>
+
+<p>A whale-watching boat transits out at fifteen knots and then crawls around
+whatever she has found. The crawl is the signal: where one of them slowed
+right down in the last few hours is where the whales were, and if it is close
+enough it is worth going to look.</p>
+
+<p>The map draws those places by itself. Any boat you have made a favourite
+and tagged with the type <b>Whale Watcher</b> gets a zone around every stretch
+where she held below seven knots &mdash; half a mile across, following her
+track rather than drawn as a circle around it, so it covers the water she
+actually worked.</p>
+
+<figure><img src="docs/map_whale.jpg" loading="lazy" alt="A hatched blue zone off the coast with a label above it reading WHALE, TRIUMPHANT, 1h 15m ago.">
+<figcaption>A zone where a tagged whale watcher was crawling. Hovering it
+names her and says how long ago she was there.</figcaption></figure>
+
+<p>Each slow stretch is its own zone. If she speeds up and slows down again
+she has found a second thing, or the same thing twice, and either way those
+are two places to go and look, so they are never run together into one. A
+single stray fast reading in the middle of a crawl does not split it, though
+&mdash; she has to stay above the threshold for several minutes before it
+counts as her leaving.</p>
+
+<p>How fresh a sighting is, is drawn rather than written:</p>
+
+<ul>
+  <li><b>Under an hour</b> &mdash; blue, cross-hatched, heavy edge. Go now.</li>
+  <li><b>One to two hours</b> &mdash; blue, a single hatch, lighter.</li>
+  <li><b>Over two hours</b> &mdash; grey, a single hatch, thin. Probably
+      cold.</li>
+</ul>
+
+<p>Three plain treatments rather than a smooth fade, because a smooth fade
+cannot answer the only question being asked: which of these do I steer for.
+Two zones an hour apart differ by a hair on any gradual scale, and the eye
+does not read a hair. Two zones in the same band deliberately look identical
+&mdash; they are the same answer.</p>
+
+<p>Nothing is labelled until you ask. Zoomed out to the whole bight the zones
+are specks, and a card over each one buries the coastline; hover a zone and
+one label appears, naming the boat and the elapsed time. Click it and she is
+selected, with her whole track drawn &mdash; usually the next thing you want,
+since the track shows where she came from and whether she is still on it.</p>
+
+<figure><img src="docs/map_whale_track.jpg" loading="lazy" alt="The same zone with the vessel selected: her full day's track drawn in speed colours, running out to the fishing grounds and back.">
+<figcaption>Clicking a zone picks the boat that made it and draws her track.
+The green legs are her transit out and back; the orange is where she was
+working.</figcaption></figure>
+
+<p>Only open water counts. A zone is drawn only at least a mile outside the
+breakwater, so a boat idling in the harbour or sitting at her berth &mdash;
+which is most of what a slow speed means inshore &mdash; is never reported as
+a sighting.</p>
+
+<p>Zones cover the last three hours and move with the timeline like everything
+else, so scrubbing back shows the picture as it stood then rather than today's
+zones on yesterday's water. They are drawn on the phone as well as the
+desktop; on a phone, where there is no hover, a tap does both jobs at once
+&mdash; the label appears for a few seconds and the boat is selected.</p>
 
 <!-- ========================================================= -->
 <h2 id="ais">5. Vessels around you</h2>
@@ -586,6 +690,15 @@ and red there means something &mdash; under a knot, with a heading not worth
 trusting. She is ringed only while she is on the map: Vessels mode draws
 whoever is making way, so a favourite lying at anchor is not shown, ringed
 or otherwise.</p>
+
+<p>A favourite is also believed when a transmission says her name. Plenty of
+vessels are called ordinary words &mdash; <em>Triumphant</em>,
+<em>Freedom</em>, <em>Serenity</em>, <em>Liberty</em> &mdash; and the tagger
+normally refuses to read those as a name unless the surrounding words make it
+unmistakable, because otherwise every use of the word claims a boat. Pinning a
+vessel settles that question: it says this word is a boat in these waters, so
+the guards are lifted for her and she is tagged where she would otherwise have
+been passed over. It lifts nothing for anyone else.</p>
 
 <p>They are remembered by the receiver rather than the browser, so the same
 vessels are starred on the phone, on the tablet at the nav station and on the
