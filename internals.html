@@ -6,26 +6,29 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='none' stroke='%237FB2C4' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M16 29V12'/%3E%3Cpath d='M10.5 6.5a9 9 0 0 0 0 11'/%3E%3Cpath d='M21.5 6.5a9 9 0 0 1 0 11'/%3E%3Cpath d='M6.5 3a14 14 0 0 0 0 18'/%3E%3Cpath d='M25.5 3a14 14 0 0 1 0 18'/%3E%3C/g%3E%3Ccircle cx='16' cy='9' r='3' fill='%237FB2C4'/%3E%3C/svg%3E">
 <title>Radio Log — technical manual</title>
 <style>
+  /* The log page's palette, to the value. These pages are part of the
+     same application and should not look like a different one; the
+     light variant that used to live here followed the desktop's
+     preference and so went white beside a dark map. */
   :root {
-    --ground:#101A1F; --panel:#16242B; --panel-2:#1D2F38;
-    --text:#DCE6EA; --dim:#8FA3AC; --dimmer:#6C838D;
-    --line:#24383F; --accent:#7FB2C4; --warn:#E0A458; --bad:#D9776A;
-    --code-bg:#0C161A;
+    --ground:#101A1F; --panel:#16242B; --panel-2:#1B2D35;
+    --text:#DCE7EA; --dim:#7C949D; --dimmer:#55696F;
+    --line:#24373F; --rule:#24373F; --accent:#7FB2C4;
+    --warn:#E0A458; --bad:#D9776A; --code-bg:#0C161A;
+    color-scheme: dark;
   }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) {
-      --ground:#FBFAF8; --panel:#FFFFFF; --panel-2:#F2F0EC;
-      --text:#1F2A2E; --dim:#5A6B73; --dimmer:#7C8C94;
-      --line:#E2DED7; --accent:#2C6D85; --warn:#9A6215; --bad:#A63D2E;
-      --code-bg:#F4F2EE;
-    }
-  }
-  :root[data-theme="light"] {
-    --ground:#FBFAF8; --panel:#FFFFFF; --panel-2:#F2F0EC;
-    --text:#1F2A2E; --dim:#5A6B73; --dimmer:#7C8C94;
-    --line:#E2DED7; --accent:#2C6D85; --warn:#9A6215; --bad:#A63D2E;
-    --code-bg:#F4F2EE;
-  }
+
+  /* The one header row these pages get: menu, title, and the way
+     across to the other manual. The old block of title, strapline and
+     two explanatory paragraphs cost a third of the first screen. */
+  .docbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+    padding:8px 0 9px; margin:0 0 18px; border-bottom:1px solid var(--line);
+    position:sticky; top:0; z-index:50; background:var(--ground); }
+  .docbar h1 { margin:0; font-size:16px; font-weight:600; border:none;
+    padding:0; letter-spacing:.2px; }
+  .docbar .meta { margin:0; }
+  .docbar .sp { flex:1 1 auto; }
+  @media (max-width:620px) { .docbar .meta { display:none; } }
 
   figure.shot { margin:0 0 22px; }
   figure.shot img {
@@ -44,7 +47,40 @@
     font:16px/1.65 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
     -webkit-text-size-adjust:100%;
   }
-  .wrap { max-width:860px; margin:0 auto; padding:34px 16px 90px; }
+  .wrap { max-width:1500px; margin:0 auto; padding:0 16px 90px;
+    display:grid; gap:0 38px; align-items:start;
+    grid-template-columns:minmax(0,1fr); }
+  @media (min-width:1000px) {
+    /* Contents at the left, prose at a width you can read, the pair
+       centred: a manual stretched to 2500px is using the screen and
+       unreadable at the same time. */
+    /* The column takes the window; the measure is kept on the text
+       itself rather than by narrowing the page. A screenshot of a
+       1400px interface shrunk into a 740px column is unreadable, and
+       that is most of what these manuals are made of. */
+    .wrap { grid-template-columns:238px minmax(0,1fr); }
+    .wrap > .docbar { grid-column:1 / -1; }
+    /* The sidebar spans every row rather than occupying one: sharing a
+       row with the first heading gave that heading the sidebar's height
+       and opened 400px of blank page under it. align-self keeps it at
+       the top of that span so sticky has somewhere to stick. */
+    .wrap > .docbar { grid-row:1; }
+    .wrap > nav.toc { grid-column:1; grid-row:2; align-self:start;
+      position:sticky; top:62px;
+      max-height:calc(100vh - 76px); overflow:auto; }
+    .wrap > main.doc { grid-column:2; grid-row:2; min-width:0; }
+    /* Prose keeps a readable line; figures, tables, code and the
+       callout boxes take the whole column. */
+    main.doc > p, main.doc > ul, main.doc > ol, main.doc > h2,
+    main.doc > h3, main.doc > h4, main.doc > blockquote,
+    main.doc > .note, main.doc > dl { max-width:82ch; }
+    main.doc > figure, main.doc > figure.shot, main.doc > table,
+    main.doc > pre, main.doc > .chain { max-width:none; }
+    main.doc > figure img { width:100%; }
+    /* The first heading should line up with the top of the contents
+       box, not sit a section-gap below it. */
+    main.doc > h2:first-child { margin-top:0; padding-top:0; border-top:0; }
+  }
 
   header { border-bottom:1px solid var(--line); padding-bottom:20px; margin-bottom:26px; }
   h1 { font-size:27px; margin:0 0 6px; letter-spacing:-.01em; font-weight:600; }
@@ -90,17 +126,21 @@
   .note b, .warn-box b { display:block; margin-bottom:4px; font-size:13px;
     letter-spacing:.03em; text-transform:uppercase; color:var(--dim); }
 
-  nav {
+  nav.toc {
     background:var(--panel); border:1px solid var(--line); border-radius:9px;
     padding:16px 20px; margin-bottom:12px;
   }
-  nav h2 { border:none; margin:0 0 9px; padding:0; font-size:13px;
+  nav.toc h2 { border:none; margin:0 0 9px; padding:0; font-size:13px;
     letter-spacing:.04em; text-transform:uppercase; color:var(--dim); }
-  nav ol { margin:0; padding-left:20px; column-gap:28px; }
-  @media (min-width:620px) { nav ol { columns:2; } }
-  nav li { margin-bottom:3px; break-inside:avoid; }
-  nav a { text-decoration:none; }
-  nav a:hover { text-decoration:underline; }
+  nav.toc ol { margin:0; padding-left:20px; column-gap:28px; }
+  @media (min-width:620px) and (max-width:999px) { nav ol { columns:2; } }
+  /* Which section you are actually in, kept in step by the script at
+     the foot of the page. */
+  nav.toc a.on { color:var(--accent); font-weight:600; }
+  nav.toc li { transition:none; }
+  nav.toc li { margin-bottom:3px; break-inside:avoid; }
+  nav.toc a { text-decoration:none; }
+  nav.toc a:hover { text-decoration:underline; }
 
   .chain { font-size:13.5px; line-height:2.0; }
   .chain span { background:var(--panel-2); border:1px solid var(--line);
@@ -114,20 +154,18 @@
 </head>
 <body>
 <div class="wrap">
+<div class="docbar">
+  <!-- webui.py writes the navigation menu in here when it serves this
+       file. Opened straight off disk the comment is all there is, which
+       is intended: the manual still reads on its own. -->
+  <!--NAV-->
+  <h1>Technical manual</h1>
+  <span class="sp"></span>
+  <span class="meta">revised 21 November 2026</span>
+  <a href="/docs">&larr; User's manual</a>
+</div>
 
-<header>
-  <h1>Radio Log &mdash; Technical Manual</h1>
-  <p class="sub">How the receiver, the transcriber and the web interface
-     actually work: the signal path, the configuration, the file layout,
-     and the reasoning behind the choices.</p>
-  <p class="meta">For maintenance and development &middot; last revised
-     21 November 2026</p>
-  <p class="meta"><a href="/docs">&larr; User's manual</a> &mdash; how to
-     use the thing, with screenshots. Start there if you are not changing
-     the code.</p>
-</header>
-
-<nav>
+<nav class="toc">
   <h2>Contents</h2>
   <ol>
     <li><a href="#quickstart">Getting it running</a></li>
@@ -143,6 +181,8 @@
     <li><a href="#limits">Known limits</a></li>
   </ol>
 </nav>
+
+<main class="doc">
 
 <h2 id="quickstart">1. Getting it running</h2>
 
@@ -5046,6 +5086,45 @@ receiver.</p>
      <a class="toplink" href="/">&larr; back to the log</a></p>
 </footer>
 
+</main>
 </div>
+<script>
+/* Which section the contents list should be showing as current. An
+   observer rather than a scroll handler: it fires only when a heading
+   crosses the line, not on every pixel of a long manual. */
+(function () {
+  var links = [].slice.call(document.querySelectorAll('nav.toc ol a'));
+  if (!links.length || !window.IntersectionObserver) { return; }
+  var byId = {}, heads = [];
+  links.forEach(function (a) {
+    var id = a.getAttribute('href').slice(1);
+    var h = document.getElementById(id);
+    if (h) { byId[id] = a; heads.push(h); }
+  });
+  var seen = {};
+  var mark = function () {
+    var best = null;
+    heads.forEach(function (h) { if (seen[h.id]) { best = h.id; } });
+    if (!best) {
+      // Nothing has gone past the top yet: the first one is where we are.
+      for (var i = 0; i < heads.length; i++) {
+        if (heads[i].getBoundingClientRect().top < window.innerHeight) {
+          best = heads[i].id; break;
+        }
+      }
+    }
+    links.forEach(function (a) { a.classList.remove('on'); });
+    if (best && byId[best]) { byId[best].classList.add('on'); }
+  };
+  var obs = new IntersectionObserver(function (es) {
+    es.forEach(function (e) {
+      seen[e.target.id] = e.boundingClientRect.top < 0 || e.isIntersecting;
+    });
+    mark();
+  }, {rootMargin: '0px 0px -80% 0px', threshold: 0});
+  heads.forEach(function (h) { obs.observe(h); });
+  mark();
+})();
+</script>
 </body>
 </html>

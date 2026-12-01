@@ -2890,6 +2890,26 @@ PAGE = r"""<!DOCTYPE html>
     padding: 0 14px 0;
     padding-top: env(safe-area-inset-top);
   }
+  /* The menu sits on the station-name row, not on a row of its own and
+     not inside the panel below it -- the panel is collapsed most of the
+     time, and a menu you must open a panel to reach is not a menu.
+     It cannot go inside <summary>: it would toggle the panel on every
+     click, and <details> inside <summary> is not valid markup.
+     So both occupy the same grid cell and the menu is drawn over the
+     left end of it. Only the summary row is indented to clear the
+     button -- as a flex row it indented the panel underneath as well,
+     and the sliders, legend and position box all sat pushed to the
+     right of nothing. --navw is measured at load, below, because the
+     button is as wide as the word in it. */
+  .navbar { display:grid; grid-template-columns:1fr; }
+  /* justify-self matters: a grid item stretches by default, so the
+     menu measured the full width of the header and the padding it
+     publishes pushed the station name off the screen. */
+  .navbar > .navm { grid-area:1 / 1; align-self:start; justify-self:start;
+    margin-top:7px; pointer-events:auto; }
+  .navbar > details { grid-area:1 / 1; min-width:0; }
+  #panel > summary { padding-left: var(--navw, 104px); }
+  .panel { padding-left: 0; }
   summary {
     display: flex; align-items: baseline; gap: 4px 10px;
     padding: 9px 0 8px; cursor: pointer; list-style: none;
@@ -3243,6 +3263,7 @@ PAGE = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
+  <div class="navbar">{{NAV}}
   <details id="panel">
     <summary>
       <span class="brand"><h1>{{STATION}}</h1><span class="pip" id="pip"></span></span>
@@ -3287,11 +3308,6 @@ PAGE = r"""<!DOCTYPE html>
         <div class="poshome" id="posHome"></div>
       </div>
       <div class="links">
-        <a href="/search">Search</a>
-        <a href="/brief">AI brief</a>
-        <a href="/export">Export</a>
-        {{THERMAL_LINK}}
-        <a href="/docs">Guide</a>
         <button type="button" id="corrBtn">Correct</button>
         <button type="button" id="multiBtn">Download</button>
         <button type="button" id="multiGo" hidden>Download</button>
@@ -3299,6 +3315,7 @@ PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
   </details>
+  </div>
 </header>
 
 <main id="log"><div class="empty">Listening. Nothing heard yet.</div></main>
@@ -4371,8 +4388,8 @@ SEARCH = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>Search the log <a href="/">&larr; back to the log</a></h1>
   <form id="f">
+    {{NAV}}
     <input type="search" id="q" name="q" placeholder="words to find in transcripts"
            autocomplete="off" autofocus>
     <select id="ch"><option value="">all channels</option></select>
@@ -4616,8 +4633,8 @@ REPORT = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>Thermal report <a href="/">&larr; back to the log</a><a href="/search">search</a></h1>
   <div class="presets" id="presets">
+    {{NAV}}
     <button class="p" data-h="1">Last hour</button>
     <button class="p" data-h="6">6 hours</button>
     <button class="p" data-h="24" aria-pressed="true">24 hours</button>
@@ -4931,19 +4948,22 @@ setInterval(refresh, 30000);
 """
 
 
-def export_html():
+def export_html(nav=""):
     name = html.escape(wk.STATION_NAME or "Radio Log")
-    return EXPORT_PAGE.replace("{{STATION}}", name)
+    return (EXPORT_PAGE.replace("{{STATION}}", name)
+            .replace("{{NAV}}", nav))
 
 
-def brief_html():
+def brief_html(nav=""):
     name = html.escape(wk.STATION_NAME or "Radio Log")
-    return BRIEF_PAGE.replace("{{STATION}}", name)
+    return (BRIEF_PAGE.replace("{{STATION}}", name)
+            .replace("{{NAV}}", nav))
 
 
-def report_html():
+def report_html(nav=""):
     name = html.escape(wk.STATION_NAME or "Radio Log")
-    return REPORT.replace("{{STATION}}", name)
+    return (REPORT.replace("{{STATION}}", name)
+            .replace("{{NAV}}", nav))
 
 
 # rlog:context v1 start
@@ -5077,8 +5097,7 @@ CONTEXT = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>In context <a href="javascript:history.back()">&larr; back</a></h1>
-  <div class="sub" id="sub">loading…</div>
+  <div class="hrow">{{NAV}}<div class="sub" id="sub">loading…</div></div>
 </header>
 <div class="wrap"><div id="out"></div><div class="note" id="note"></div></div>
 <script>
@@ -5154,17 +5173,19 @@ out.addEventListener('click', e => {
 """
 
 
-def context_html():
-    """The context page, with the station name substituted in."""
-    return CONTEXT.replace("{{STATION}}",
-                           html.escape(wk.STATION_NAME or "Radio Log"))
+def context_html(nav=""):
+    """The context page, with the station name and the menu in it."""
+    return (CONTEXT.replace("{{STATION}}",
+                            html.escape(wk.STATION_NAME or "Radio Log"))
+                   .replace("{{NAV}}", nav))
 # rlog:context v1 end
 
 
-def search_html():
+def search_html(nav=""):
     """The search page, with the station name substituted in."""
     name = html.escape(wk.STATION_NAME or "Radio Log")
-    return SEARCH.replace("{{STATION}}", name)
+    return (SEARCH.replace("{{STATION}}", name)
+            .replace("{{NAV}}", nav))
 
 
 # rlog:dscjs v1 wire
@@ -5202,7 +5223,7 @@ EXPORT_PAGE = r"""<!DOCTYPE html>
   h1 a { color:var(--dim); font-size:13px; font-weight:400;
     text-decoration:none; margin-left:10px; }
   h1 a:hover { color:var(--text); text-decoration:underline; }
-  main { padding:14px 16px 32px; max-width:760px; }
+  main { padding:14px 16px 32px; }
   fieldset { border:1px solid var(--rule); border-radius:8px;
     background:var(--panel); margin:0 0 14px; padding:10px 12px 12px; }
   legend { font-size:11px; color:var(--dim); text-transform:uppercase;
@@ -5255,7 +5276,8 @@ EXPORT_PAGE = r"""<!DOCTYPE html>
 <body>
 
 <header>
-  <h1>{{STATION}} &mdash; export<a href="/">back to log</a><a href="/docs#export">format notes</a></h1>
+  <div class="hrow">{{NAV}}<span class="sp"></span>
+    <a href="/docs#export">format notes</a></div>
 </header>
 
 <main>
@@ -5666,6 +5688,19 @@ WEB_DEFAULTS = {
     # change here needs a restart of the web service.
     "geo_db": "",
 
+    # Whether the public funnel may see where this boat is. False
+    # means the map sends no own position, the AIS page sends no range
+    # or bearing, and the near-favourites chip sends neither -- for
+    # funnel and unknown sources only; loopback, the LAN and the
+    # tailnet are unaffected.
+    #
+    # It has to be all of those together. The red dot alone is not the
+    # disclosure: every target carries its own latitude and longitude,
+    # so a single range and bearing from the boat to any one of them
+    # gives her position exactly. Hiding the dot and keeping the
+    # ranges would look private and not be.
+    "funnel_own_position": False,
+
     # Whether the public funnel may change anything. False means
     # corrections, address names and brief runs answer 403 unless the
     # request came from loopback, the LAN or the tailnet; reading is
@@ -5716,8 +5751,204 @@ def web_config():
     return _toml_block("web", WEB_DEFAULTS)
 
 
-def thermal_report_on():
-    return bool(web_config().get("thermal_report", True))
+# ===========================================================================
+# One navigation menu, on every page
+# ===========================================================================
+# Every page used to carry its own hand-written set of links back to
+# wherever its author happened to be thinking about: the search page
+# offered only the log, the AIS page the log and the map, the usage page
+# nothing but the log. Nine pages, nine different answers to "where can I
+# go from here".
+#
+# So: one component, built here and dropped into each page at a single
+# {{NAV}}. It carries its own stylesheet and its own behaviour with it,
+# which is the point -- the nine templates have nine different
+# stylesheets (the map page uses no custom properties at all and names
+# its colours literally), so a menu that depended on the host page's
+# variables would come out unreadable on at least one of them. Every
+# colour below is therefore var(--x, <literal>): it picks up the page's
+# palette where there is one and falls back to the map page's where
+# there is not.
+#
+# <details>/<summary> rather than a button and a div: it opens on click
+# and on Enter and Space, it closes on a second click, and it is
+# focusable, all without script. The script only adds the two things
+# the element does not do by itself -- closing when you click away, and
+# closing on Escape.
+
+NAV_ITEMS = [
+    # route, label.  Order is the order they appear.
+    ("/",       "Log"),
+    ("/search", "Search"),
+    ("/brief",  "AI brief"),
+    ("/export", "Export"),
+    ("/usage",  "Usage"),
+    ("/ais",    "AIS"),
+    ("/map",    "Map"),
+    ("/report", "Thermal report"),
+    ("/docs",   "Guide"),
+]
+
+# Pages that carry the menu but are not destinations in it. The technical
+# manual is reached from the user's manual, deliberately: it is for
+# changing the code, not for finding your way around the log.
+NAV_ALSO = {"/internals": "Technical manual", "/context": "In context"}
+
+NAV_CSS = """<style>
+.navm{position:relative;display:inline-block;font:13px system-ui,sans-serif;
+  vertical-align:middle;z-index:60}
+.navm details{position:relative}
+.navm summary{list-style:none;cursor:pointer;display:inline-flex;
+  align-items:center;gap:7px;padding:4px 9px;border-radius:5px;
+  border:1px solid var(--rule, var(--line, #2d5665));
+  color:var(--text, #D7E3E8);
+  background:var(--panel, #16303c);white-space:nowrap;
+  -webkit-tap-highlight-color:transparent}
+.navm summary::-webkit-details-marker{display:none}
+.navm summary::marker{content:""}
+.navm summary:hover{border-color:var(--accent, #7FD4E8)}
+.navm summary:focus-visible{outline:2px solid var(--accent, #7FD4E8);
+  outline-offset:1px}
+.navm .navb{font-size:14px;line-height:1}
+.navm .navw{font-weight:600;letter-spacing:.01em}
+.navm .navc{opacity:.65;font-size:10px}
+.navm ul{position:absolute;left:0;top:calc(100% + 5px);margin:0;padding:5px;
+  list-style:none;min-width:168px;border-radius:7px;
+  border:1px solid var(--rule, var(--line, #2d5665));
+  background:var(--panel, #16303c);
+  box-shadow:0 10px 26px rgba(0,0,0,.45);z-index:61}
+.navm li{margin:0}
+.navm ul a{display:block;padding:6px 9px;border-radius:5px;
+  text-decoration:none;color:var(--text, #D7E3E8);white-space:nowrap}
+.navm ul a:hover{background:rgba(127,212,232,.14)}
+.navm ul a[aria-current="page"]{color:var(--accent, #7FD4E8);font-weight:600}
+.navm ul a[aria-current="page"]::after{content:" \\2022";opacity:.8}
+/* The menu opens over a chart on the map page and over a table on the
+   others, so it has to sit above both.  The map's tile layer is the one
+   that has eaten a click before now. */
+@media (max-width:480px){
+  .navm ul{min-width:0;width:max-content}
+}
+/* The one-row page header every page now uses: the menu first, then
+   that page's own controls, then whatever should sit hard right after
+   a .sp. Defined here, beside the menu, because the alternative is the
+   same three rules drifting apart in nine stylesheets. */
+.hrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sp{flex:1 1 auto}
+/* Wherever the menu leads a row, that row begins at the top of the
+   page's own padding rather than a further margin down. Without this
+   the button sat anywhere between 0 and 34px from the top depending on
+   which page you were on, which is most of what made the set feel
+   unrelated. :has() is doing the work so that no page's own bar rule
+   has to be hunted down and edited; where it is unsupported the old
+   margins simply remain. */
+.bar:has(> .navm), .hrow:has(> .navm),
+.presets:has(> .navm), form:has(> .navm){margin-top:0}
+/* A plain link sitting in one of those rows -- "format notes", "about
+   this" -- used to be styled by the h1 it lived inside. Out of the
+   heading it came out as default browser blue, so it is styled here
+   with the row instead. */
+.hrow > a, .docbar > a, .bar > a:not(.btn), .presets > a{
+  color:var(--dim, var(--muted, #8FA6AE));text-decoration:none;
+  font-size:12.5px;white-space:nowrap}
+.hrow > a:hover, .docbar > a:hover, .bar > a:not(.btn):hover,
+.presets > a:hover{color:var(--text, #D7E3E8);text-decoration:underline}
+</style>"""
+
+NAV_JS = """<script>
+(function () {
+  var d = document.currentScript && document.currentScript.previousElementSibling;
+  if (!d || d.tagName !== "DETAILS") {
+    d = document.querySelector(".navm details");
+  }
+  if (!d) { return; }
+  // Clicking anywhere else closes it.  Pointerdown rather than click:
+  // the map deselects on press, and a menu that was still open while the
+  // map acted on the same gesture read as a stuck menu.
+  document.addEventListener("pointerdown", function (e) {
+    if (d.open && !d.contains(e.target)) { d.open = false; }
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && d.open) {
+      d.open = false;
+      var s = d.querySelector("summary");
+      if (s) { s.focus(); }
+    }
+  });
+  // How wide the button actually is, published for any page that has to
+  // leave room for it. The log does: its menu is drawn over the left
+  // end of the station-name row. Measured rather than assumed, because
+  // the button is as wide as the name of the page in it, and remeasured
+  // on resize since a wrapped row changes it.
+  var nav = d.closest(".navm") || d.parentNode;
+  var pub = function () {
+    var w = nav.getBoundingClientRect().width;
+    if (w > 0) {
+      document.documentElement.style.setProperty("--navw",
+                                                 Math.ceil(w + 12) + "px");
+    }
+  };
+  pub();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(pub).catch(function () {});
+  }
+  window.addEventListener("resize", pub);
+})();
+</script>"""
+
+
+def nav_html(current, source="local", db_path=None):
+    """The navigation menu, as markup plus its own style and script.
+
+    `current` is the route this page is, so the menu can say where you
+    are as well as where you can go; it is matched against NAV_ITEMS and
+    anything unrecognised simply means nothing is marked.
+
+    What is left out, and why:
+
+      * Usage, over the public funnel.  It lists who has been visiting
+        and from where, which is mine and not a guest's business.  Also
+        left out when the access log is switched off, in which case the
+        page does not exist.
+      * AIS and Map, until the AIS service has written its database.
+        Same rule the old links followed: a link to a page that answers
+        404 is worse than no link at all.
+
+    Everything else is shown to everyone.  A guest can read the log, the
+    briefs already written and the export; what a guest cannot do is
+    write, and that includes starting a new brief, which costs money --
+    that is enforced on the POST, not by hiding this link.
+    """
+    trusted = source in ("local", "lan", "tailnet")
+    has_ais = False
+    if db_path:
+        try:
+            has_ais = os.path.exists(ais_db_path(db_path))
+        except Exception:                              # noqa: BLE001
+            has_ais = False
+
+    def wanted(route):
+        if route == "/usage":
+            return trusted and access_log_on()
+        if route in ("/ais", "/map"):
+            return has_ais
+        return True
+
+    here = dict(NAV_ITEMS).get(current) or NAV_ALSO.get(current, "")
+    out = []
+    for route, label in NAV_ITEMS:
+        if not wanted(route):
+            continue
+        cur = ' aria-current="page"' if route == current else ""
+        out.append('<li><a href="%s" data-nav="%s"%s>%s</a></li>'
+                   % (route, route, cur, html.escape(label)))
+    return (NAV_CSS
+            + '<nav class="navm"><details><summary title="go to another page">'
+              '<span class="navb" aria-hidden="true">☰</span>'
+              '<span class="navw">' + html.escape(here or "Menu") + '</span>'
+              '<span class="navc" aria-hidden="true">▾</span>'
+              '</summary><ul>' + "".join(out) + '</ul></details></nav>'
+            + NAV_JS)
 
 
 def provider_of(cfg):
@@ -6533,7 +6764,7 @@ BRIEF_DOC = """<!DOCTYPE html>
   body { margin:0; background:var(--ground); color:var(--text);
     font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
     font-size:15px; line-height:1.6; }
-  .wrap { max-width:860px; margin:0 auto; padding:20px 16px 56px; }
+  .wrap { max-width:1200px; margin:0 auto; padding:14px 16px 56px; }
   h1 { font-size:17px; font-weight:600; letter-spacing:.2px; margin:0 0 4px; }
   .meta { color:var(--dim); font-size:12.5px; margin:0 0 18px;
     border-bottom:1px solid var(--rule); padding-bottom:14px; }
@@ -6715,7 +6946,7 @@ BRIEF_PAGE = r"""<!DOCTYPE html>
     color:#0C171C; font-weight:600; }
   button.go:hover { filter:brightness(1.1); color:#0C171C; }
   button[disabled] { opacity:.45; cursor:not-allowed; filter:none; }
-  main { padding:16px; max-width:900px; }
+  main { padding:16px; }
   .status { background:var(--panel); border:1px solid var(--rule);
     border-radius:8px; padding:12px 14px; margin:0 0 16px; display:none; }
   .status.on { display:block; }
@@ -6788,12 +7019,14 @@ BRIEF_PAGE = r"""<!DOCTYPE html>
 <body>
 
 <header>
-  <h1>{{STATION}} &mdash; traffic brief<a href="/">back to log</a><a href="/docs#brief">about this</a></h1>
   <div class="bar">
+    {{NAV}}
     <button type="button" class="go" id="run">Run analysis</button>
     <select id="history" title="earlier briefs"></select>
     <a class="btn" id="kml" style="display:none">Download KML</a>
     <a class="btn" id="exportzip" style="display:none">Export brief</a>
+    <span class="sp"></span>
+    <a href="/docs#brief">about this</a>
   </div>
 </header>
 
@@ -7138,32 +7371,16 @@ check();
 </html>"""
 
 
-def page_html():
-    """The page with the station name substituted in.
+def page_html(nav=""):
+    """The page with the station name and the navigation menu substituted in.
 
     Done per request rather than once at import so that the name comes from
-    the config file, which is loaded after this module.
+    the config file, which is loaded after this module, and so that the menu
+    can leave out what this particular visitor may not have.
     """
     name = html.escape(wk.STATION_NAME or "Radio Log")
-    # Removed rather than hidden: a link to a page that answers 404 is worse
-    # than no link, and the setting is read here so a toml edit shows up on
-    # the next page load.
-    link = ('<a href="/report">Thermal report</a>'
-            if thermal_report_on() else "")
-    if access_log_on():
-        link += ' <a href="/usage">Usage</a>'
-    # Between Usage and the operator guide. Shown only once the AIS
-    # service has written its database -- by this file's own rule, a link
-    # to a page with nothing behind it is worse than no link at all.
-    try:
-        if os.path.exists(ais_db_path(wk.DB_PATH)):
-            link += ' <a href="/ais">AIS</a>'
-            link += ' <a href="/map">Map</a>'
-    except Exception:                                  # noqa: BLE001
-        pass
-
     return (PAGE.replace("{{STATION}}", name)
-                .replace("{{THERMAL_LINK}}", link))
+                .replace("{{NAV}}", nav))
 
 
 # ===========================================================================
@@ -7780,6 +7997,83 @@ def _map_epoch(iso):
     return d.timestamp()
 
 
+# Fields that are this boat's position, or let it be worked out. They
+# turn up nested several levels down -- a message's vessel tags, a
+# target row, a map delta's tags -- which is why the scrub below walks
+# the whole payload instead of naming two containers. The first version
+# of this named "targets" and "favourites_near" and missed
+# messages[].vessels[].own_lat, which is the boat's latitude written out
+# in full, and map_delta's tags[].nm.
+_OWN_DERIVED = ("nm", "brg", "nm_at_call", "brg_at_call",
+                "own_lat", "own_lon")
+
+# maps_url_vessel frames the pin so that we are on screen too, which
+# puts the midpoint of us and the vessel in the URL. The vessel's own
+# position is in the same row, so centre * 2 - vessel is our position
+# exactly, and the zoom encodes the range. Fall back to the unframed
+# form the same function uses when it has no origin.
+_MAPS_FRAMED = re.compile(
+    r"^https://www\.google\.com/maps/place/"
+    r"(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/@")
+
+
+def _unframe_maps(url):
+    m = _MAPS_FRAMED.match(url)
+    if not m:
+        return url
+    return ("https://www.google.com/maps/search/?api=1&query=%s,%s"
+            % (m.group(1), m.group(2)))
+
+
+def _scrub_own(node):
+    """A copy of `node` with every position-revealing field gone.
+
+    A copy, not an edit: favourites_near is served from a cache shared
+    by every request, so scrubbing in place would blank the ranges on
+    the boat's own screens too -- and only sometimes, which is the
+    worst kind of bug.
+    """
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            if k in _OWN_DERIVED:
+                continue
+            if k == "url" and isinstance(v, str):
+                out[k] = _unframe_maps(v)
+            else:
+                out[k] = _scrub_own(v)
+        return out
+    if isinstance(node, list):
+        return [_scrub_own(v) for v in node]
+    return node
+
+
+def strip_own(payload):
+    """Remove this boat's position, and everything it can be recovered
+    from, from a payload about to go out over the funnel.
+
+    Returns a new payload: assign the result, do not rely on an edit in
+    place.
+
+    Every target carries its own latitude and longitude, so a range and
+    bearing from the boat to any one of them gives her position exactly.
+    Dropping the dot without dropping those would be theatre. One
+    function so that no call site can remember half of it -- and one
+    recursive walk so that no new field can escape it by being nested
+    somewhere the author of this function never looked.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    out = _scrub_own(payload)
+    out.pop("own", None)
+    # The log payload's "home" is where the receiver thinks it is: the
+    # position itself. The map payload's "home" is the URL of the log
+    # page, which is not a secret and which the menu needs.
+    if isinstance(out.get("home"), dict):
+        out.pop("home", None)
+    return out
+
+
 def map_payload(db_path, pre=None, since_t=None, since_h=None):
     """The map's data.
 
@@ -8018,16 +8312,14 @@ MAP_PAGE = r"""<!DOCTYPE html>
 <style>
  html,body{margin:0;height:100%;overflow:hidden;background:#0B1418;
    color:#D7E3E8;font:14px/1.45 system-ui,-apple-system,sans-serif}
+ /* Positioned and lifted so the navigation menu, which hangs down out
+    of this bar and over the chart, paints above the map's own layers --
+    the tile layer has eaten a click before now. */
  #bar{display:flex;align-items:center;gap:14px;padding:8px 14px;
-   background:#102029;border-bottom:1px solid #22424f}
+   background:#102029;border-bottom:1px solid #22424f;
+   position:relative;z-index:70}
  #bar .brand{font-weight:700;letter-spacing:.14em;color:#7FD4E8;
    font-size:13px;text-decoration:none}
- #bar .back{color:#8FA6AE;text-decoration:none;font-size:12.5px;
-   white-space:nowrap}
- /* Two nav links sit together; the bar's 14px gap is meant for the
-    control groups further along. */
- #bar .back + .back{margin-left:-6px}
- #bar .back:hover{color:#D7E3E8}
  #bar .sp{flex:1}
  #bar label{color:#8FA6AE;font-size:12px;margin-right:5px}
  select{background:#16303c;color:#D7E3E8;border:1px solid #2d5665;
@@ -8038,8 +8330,8 @@ MAP_PAGE = r"""<!DOCTYPE html>
    font:600 12.5px system-ui;cursor:pointer}
  .seg button.on{background:#2c6075;color:#fff}
  /* Was the NOT FOR NAVIGATION banner. The statement has not gone --
-    the chart attribution at the foot of the map still carries it --
-    and this strip now does something useful with the same room. Its
+    the chart credit in the navigation menu still carries it -- and
+    this strip now does something useful with the same room. Its
     height is unchanged because #shell is sized against it. */
  #warn{background:#0d1f28;color:#8FA6AE;padding:4px 14px;font-size:12px;
    border-bottom:1px solid #16303c;white-space:nowrap;overflow:hidden;
@@ -8140,8 +8432,12 @@ MAP_PAGE = r"""<!DOCTYPE html>
     while the clock is scrubbed. Dimmed rather than removed: it is
     still showing you its state, and "live" brings it back. */
  #ctl button.dim{opacity:.4}
- #att{position:absolute;left:10px;bottom:46px;z-index:30;font-size:11px;
-   color:#6E868F;background:#0B1418cc;padding:3px 7px;border-radius:4px}
+ /* Moved into the navigation menu at startup, below. Esri's basemap
+    terms ask for the credit and the chart line says "not for
+    navigation", so neither is dropped -- but neither belongs lying
+    across the chart either. */
+ #att{font-size:11px;line-height:1.45;color:#6E868F;white-space:normal;
+   padding:7px 9px 2px;margin-top:5px;border-top:1px solid #2d5665}
  /* The scrubber. A strip rather than a floating control: it spans the
     window, so it should span the map. */
  #time{position:absolute;left:0;right:0;bottom:0;height:38px;z-index:35;
@@ -8205,6 +8501,30 @@ MAP_PAGE = r"""<!DOCTYPE html>
  /* One label, and only while the pointer is on a zone. Permanent
     chips buried the coast as soon as you zoomed out. */
  #whalelab{position:absolute;inset:0;z-index:4;pointer-events:none}
+ /* This device's own position. Its own layer above everything, because
+    it is the one mark on the chart that is not a vessel and must never
+    be mistaken for one. */
+ #mepos{position:absolute;inset:0;z-index:5;pointer-events:none}
+ #mepos .me{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px;
+   border-radius:50%;background:#2E8BFF;border:2.5px solid #EAF4FF;
+   box-shadow:0 0 0 1px #0A1C2Caa,0 1px 6px #0A1C2C99}
+ /* Course over ground, drawn only when the GPS actually reports one.
+    A phone standing still reports none, and a line pointing nowhere
+    in particular is worse than no line. */
+ #mepos .hdg{position:absolute;width:3px;height:26px;margin:-26px 0 0 -1.5px;
+   border-radius:2px;
+   background:linear-gradient(to top,#2E8BFF 0,#2E8BFF 72%,#2E8BFF55 100%);
+   /* The same hairline the dot carries. Without it the line vanishes
+      over bright water on the satellite layer. */
+   box-shadow:0 0 0 1px #0A1C2Caa;
+   /* Foot at the dot's centre, so rotating swings the line around the
+      dot and every bit of it shows outside the dot rather than under
+      it. Zero degrees points north, which is what the GPS reports. */
+   transform-origin:50% 100%}
+ #mepos .acc{position:absolute;border-radius:50%;border:1px solid #2E8BFF66;
+   background:#2E8BFF14}
+ #ctl button.seek{animation:mepulse 1.1s ease-in-out infinite}
+ @keyframes mepulse{0%,100%{opacity:1}50%{opacity:.45}}
  #whalelab .wl{position:absolute;transform:translate(-50%,-100%);
    background:#0b1620ee;border:1.5px solid #2E74FF;border-radius:4px;
    padding:3px 8px 4px;white-space:nowrap;text-align:center;
@@ -8357,7 +8677,6 @@ MAP_PAGE = r"""<!DOCTYPE html>
 
  /* The key carries the imagery credit only where the strip along the
     bottom of the map is hidden, which is phones. */
- #legend .att{display:none}
 
  /* The folding bar and the grab bar exist on phones only. Rendered
     nowhere else, so the desktop cannot collapse its controls and
@@ -8410,14 +8729,19 @@ MAP_PAGE = r"""<!DOCTYPE html>
    #bar .brand{display:none}
    #bar .sp{display:none}
    #bar>span{flex:1 1 150px;min-width:0;display:flex;align-items:center}
+   /* With the pairs down to one button the second row is where the
+      squeeze is, and these two words were clipping the select beside
+      them mid-name ("All (0 vessels"). The controls say what they are
+      -- "24 hours", "All (64 vessels, 270 messages)" -- so the labels
+      go to screen readers only. */
+   #bar label{position:absolute;width:1px;height:1px;padding:0;margin:0;
+     overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
    #bar select{flex:1 1 auto;min-width:0;max-width:100%}
    .seg button{padding:5px 10px}
-
-   /* The imagery note ran across the bottom-left of the map and met
-      the legend in the middle. Esri ask for the credit, so it stays
-      on the desktop and in the guide; it is only the phone that
-      cannot spare the room. */
-   #att{display:none}
+   /* Only the current half is shown; the glyph says it will swap. */
+   .seg button:not(.on){display:none}
+   .seg button.on{background:#16303c;color:#D7E3E8}
+   .seg button.on::after{content:' \21C4';opacity:.5;font-weight:400}
 
    /* The key folds away and starts folded: it is reference, and at
       this width it covered the track it is describing. */
@@ -8427,10 +8751,7 @@ MAP_PAGE = r"""<!DOCTYPE html>
    #legend b::after{content:' \25B4';color:#6E868F}
    #legend.shut b::after{content:' \25BE'}
    #legend.shut b{margin-bottom:0}
-   #legend.shut .row,#legend.shut .thin,#legend.shut .att{display:none}
-   #legend .att{display:block;margin-top:6px;padding-top:5px;
-     border-top:1px solid #1d3a47;color:#7d949c;font-size:9.5px;
-     line-height:1.35;font-style:normal}
+   #legend.shut .row,#legend.shut .thin{display:none}
 
    /* Hover and tap are one gesture here, so the popup covered the map
       and the dot under it needed a second tap to open. */
@@ -8485,9 +8806,7 @@ MAP_PAGE = r"""<!DOCTYPE html>
 </style></head><body>
 <div id="warn"></div>
 <div id="bar">
- <a id="home" class="back" href="/">&#8592; log</a>
- <a id="aisl" class="back" href="/ais">AIS</a>
- <span class="brand">MAP VIEW</span>
+ {{NAV}}
  <div class="seg"><button id="mMsg">Messages</button
   ><button id="mVes" class="on">Vessels</button></div>
  <div class="seg"><button id="bNau">Nautical</button
@@ -8500,7 +8819,7 @@ MAP_PAGE = r"""<!DOCTYPE html>
 </div>
 <div id="shell">
  <div id="map">
-  <div id="tiles"></div><svg id="lines"></svg><div id="marks"></div><svg id="whalehit"></svg><div id="whalelab"></div>
+  <div id="tiles"></div><svg id="lines"></svg><div id="marks"></div><svg id="whalehit"></svg><div id="whalelab"></div><div id="mepos"></div>
   <svg id="meas"></svg><div id="measlab"></div>
   <svg id="scrub"></svg>
   <div id="tip"></div>
@@ -8514,6 +8833,7 @@ MAP_PAGE = r"""<!DOCTYPE html>
   </div>
   <div id="ctl"><button id="zin">+</button><button id="zout">&minus;</button>
    <button id="zall" title="fit">&#9635;</button>
+   <button id="here" aria-pressed="false" title="show this device&#39;s own GPS position">&#9678;</button>
    <button id="allv" aria-pressed="false" title="show every AIS target, including those at anchor or alongside (live view only)">&#9875;</button></div>
   <div id="att"></div>
   <div id="legend"></div>
@@ -8693,7 +9013,19 @@ const tilesEl = document.getElementById('tiles');
 const marksEl = document.getElementById('marks');
 const linesEl = document.getElementById('lines');
 const tipEl = document.getElementById('tip');
-let z = 12, centre = {lat: DATA.own.lat, lon: DATA.own.lon};
+/* The boat, when this connection is allowed to know where she is. A
+   guest over the funnel is not, so the view opens on the middle of
+   whatever traffic came with the page and is framed properly by the
+   first render. Somewhere sensible beats 0N 0E in the Atlantic. */
+let z = 12, centre = (DATA.own && DATA.own.lat != null)
+  ? {lat: DATA.own.lat, lon: DATA.own.lon}
+  : (function () {
+      const pts = Object.values(DATA.now || {})
+        .filter(v => v && v.lat != null);
+      if (!pts.length) { return {lat: 33.72, lon: -118.27}; }
+      return {lat: pts.reduce((a, v) => a + v.lat, 0) / pts.length,
+              lon: pts.reduce((a, v) => a + v.lon, 0) / pts.length};
+    })();
 const cache = new Map();
 
 function viewport() {
@@ -9495,8 +9827,13 @@ function buildMarks() {
     // thousand speed-coloured dots back on the chart.
     else if (!still) { el.style.borderColor = col; }
   });
-  add(DATA.own.lat, DATA.own.lon, 'me',
-      '<b>' + STATION + '</b><br><i>our position now</i>');
+  // No red dot for a connection that is not allowed to know where
+  // she is. The server has already withheld the position; this is the
+  // page agreeing rather than throwing on a null.
+  if (DATA.own && DATA.own.lat != null) {
+    add(DATA.own.lat, DATA.own.lon, 'me',
+        '<b>' + STATION + '</b><br><i>our position now</i>');
+  }
   allBtnState();
 }
 function tagTip(t) {
@@ -9566,15 +9903,32 @@ function dirArrow(cog, col) {
 // Range from us, in nautical miles. The server works one out for
 // tagged messages, but a current position never went through that
 // path, so there was nowhere to read one from.
+/* How far away she is, and from what.
+
+   The boat's position when this connection is allowed to know it. A
+   guest over the funnel is not, so for them the origin is their own
+   phone, which is the range they actually want anyway: not how far
+   that ship is from someone else's boat, but how far it is from me.
+   With neither there is no range, and the tooltip simply omits it
+   rather than quietly measuring from somewhere unstated.
+
+   -> {nm, from: 'boat'|'here'} or null */
 function nmFrom(lat, lon) {
-  if (!DATA.own || DATA.own.lat == null || lat == null) { return null; }
+  if (lat == null) { return null; }
+  let o = null, src = null;
+  if (DATA.own && DATA.own.lat != null) {
+    o = DATA.own; src = 'boat';
+  } else if (typeof meFix !== 'undefined' && meFix) {
+    o = meFix; src = 'here';
+  }
+  if (!o) { return null; }
   const R = 3440.065, rad = Math.PI / 180;
-  const dLat = (lat - DATA.own.lat) * rad;
-  const dLon = (lon - DATA.own.lon) * rad;
+  const dLat = (lat - o.lat) * rad;
+  const dLon = (lon - o.lon) * rad;
   const a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-    + Math.cos(DATA.own.lat * rad) * Math.cos(lat * rad)
+    + Math.cos(o.lat * rad) * Math.cos(lat * rad)
     * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  return {nm: 2 * R * Math.asin(Math.min(1, Math.sqrt(a))), from: src};
 }
 
 // How old the fix is, which is what actually matters about an AIS
@@ -9596,11 +9950,14 @@ function nowTip(mmsi, n) {
   if (cogOk(n.cog)) {
     bits.push(String(Math.round(n.cog)).padStart(3, '0') + '&deg;');
   }
-  const nm = nmFrom(n.lat, n.lon);
+  const rng = nmFrom(n.lat, n.lon);
   let line = bits.join(' - ');
-  if (nm !== null) {
+  if (rng !== null) {
     line += (line ? ' @ ' : '')
-      + (nm < 10 ? nm.toFixed(1) : String(Math.round(nm))) + 'nm';
+      + (rng.nm < 10 ? rng.nm.toFixed(1) : String(Math.round(rng.nm))) + 'nm'
+      // Said out loud when it is measured from the phone, so a range
+      // is never read as being from the boat when it is not.
+      + (rng.from === 'here' ? ' from you' : '');
   }
   const age = ageOf(n.pos_at);
   // What she is and how big, on their own line. The operator's own
@@ -9808,9 +10165,6 @@ function trackLegend() {
       + ' fixes drawn \u2014 straight runs thinned, turns and speed '
       + 'changes kept</div>';
   }
-  // Shown only on a phone, where the strip across the bottom of the
-  // map is hidden; display:none everywhere else.
-  h += '<div class="att">' + esc(LAYERS[base].att) + '</div>';
   el.innerHTML = h;
   el.classList.toggle('shut', !legendOpen);
   const ttl = el.querySelector('b');
@@ -9898,6 +10252,10 @@ function drawLines(v) {
   // Under everything: the zones are context for the traffic drawn
   // over them, not a thing to read on their own.
   drawWhales(v, at, ns);
+  // This device's own position re-projects with every pan and zoom.
+  // Guarded because drawLines runs long before the control it belongs
+  // to has been wired up.
+  if (typeof meDraw === 'function') { meDraw(); }
   // First, so the message dots and their joining line sit on top of it.
   if (track && track.pts.length > 1) { drawTrack(v, at, ns); }
   // The line that used to join the transmission points is gone.
@@ -10912,7 +11270,8 @@ function fillVessels() {
 }
 
 function refit() {
-  const pts = [[DATA.own.lat, DATA.own.lon]];
+  const pts = (DATA.own && DATA.own.lat != null)
+    ? [[DATA.own.lat, DATA.own.lon]] : [];
   visible().forEach(t => pts.push([t.lat, t.lon]));
   currentShown().forEach(m => pts.push([DATA.now[m].lat, DATA.now[m].lon]));
   // A passage usually runs well beyond the handful of places she spoke
@@ -11081,10 +11440,23 @@ vesSel.onchange = () => {
   selectFirstTagged();
 };
 const mMsg = document.getElementById('mMsg'), mVes = document.getElementById('mVes');
-mMsg.onclick = () => { mode = 'messages'; mMsg.classList.add('on');
-  mVes.classList.remove('on'); redraw(false); };
-mVes.onclick = () => { mode = 'vessels'; mVes.classList.add('on');
-  mMsg.classList.remove('on'); redraw(false); };
+/* On a phone each pair shows only the half that is current, and
+   tapping it flips to the other -- two labels to name one state is a
+   desktop luxury, and the width they cost was deciding how many rows
+   the bar wrapped onto. On a wide screen both stay visible and
+   clicking the active one still does nothing. */
+const oneUp = () => matchMedia('(max-width: 700px)').matches;
+function setMode(m) {
+  if (m === mode) { return; }
+  mode = m;
+  mMsg.classList.toggle('on', m === 'messages');
+  mVes.classList.toggle('on', m === 'vessels');
+  redraw(false);
+}
+mMsg.onclick = () => setMode(mode === 'messages' && oneUp()
+                             ? 'vessels' : 'messages');
+mVes.onclick = () => setMode(mode === 'vessels' && oneUp()
+                             ? 'messages' : 'vessels');
 
 /* ---- every target, or only those under way --------------------------
    buildMarks() and currentShown() do the work; this is the switch.
@@ -11215,12 +11587,124 @@ document.getElementById('zout').onclick = () => {
 };
 document.getElementById('zall').onclick = refit;
 
+/* ---- this device's own GPS position --------------------------------
+   Entirely local. The fix is never posted anywhere, never stored, and
+   never reaches another person using this service: it is read from the
+   browser, drawn on this screen, and forgotten when the page closes or
+   the button is pressed again. Nothing in this block talks to the
+   server.
+
+   It exists because a phone connected over the funnel is a guest --
+   it cannot favourite anything or read the log -- but it still knows
+   where it is, and where you are is the one thing this map could not
+   tell you. */
+const meBtn = document.getElementById('here');
+const meLay = document.getElementById('mepos');
+let meWatch = null;          // the geolocation watch id, or null
+let meFix = null;            // {lat, lon, acc, hdg} or null
+let meCentred = false;       // whether the first fix has moved the view
+
+function meDraw() {
+  if (!meLay) { return; }
+  meLay.innerHTML = '';
+  if (!meFix) { return; }
+  const v = viewport();
+  const q = project(meFix.lat, meFix.lon, z);
+  const x = q.x - v.left, y = q.y - v.top;
+  // Off screen: nothing to draw, but the watch keeps running so that
+  // panning back brings it straight up.
+  if (x < -40 || x > v.w + 40 || y < -40 || y > v.h + 40) { return; }
+
+  // The accuracy ring, only when the fix is loose enough that a bare
+  // dot would overstate it. Drawn in ground units, so it shrinks as
+  // you zoom out and tells the truth at every scale.
+  if (meFix.acc && meFix.acc > 25) {
+    const nm = meFix.acc / 1852.0;
+    const r = nm * pxPerNm(meFix.lat);
+    if (r > 10) {
+      const c = document.createElement('div');
+      c.className = 'acc';
+      c.style.width = c.style.height = (r * 2).toFixed(0) + 'px';
+      c.style.left = (x - r).toFixed(0) + 'px';
+      c.style.top = (y - r).toFixed(0) + 'px';
+      meLay.appendChild(c);
+    }
+  }
+  if (meFix.hdg !== null && meFix.hdg !== undefined && isFinite(meFix.hdg)) {
+    const h = document.createElement('div');
+    h.className = 'hdg';
+    h.style.left = x.toFixed(0) + 'px';
+    h.style.top = y.toFixed(0) + 'px';
+    h.style.transform = 'rotate(' + meFix.hdg.toFixed(0) + 'deg)';
+    meLay.appendChild(h);
+  }
+  const d = document.createElement('div');
+  d.className = 'me';
+  d.style.left = x.toFixed(0) + 'px';
+  d.style.top = y.toFixed(0) + 'px';
+  d.title = 'this device'
+    + (meFix.acc ? ' \u00b7 \u00b1' + Math.round(meFix.acc) + ' m' : '')
+    + (meFix.hdg === null || meFix.hdg === undefined || !isFinite(meFix.hdg)
+       ? '' : ' \u00b7 ' + Math.round(meFix.hdg) + '\u00b0');
+  meLay.appendChild(d);
+}
+
+function meStop(why) {
+  if (meWatch !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(meWatch);
+  }
+  meWatch = null; meFix = null; meCentred = false;
+  meBtn.classList.remove('on', 'seek');
+  meBtn.setAttribute('aria-pressed', 'false');
+  meBtn.title = why || "show this device's own GPS position";
+  meDraw();
+}
+
+function meStart() {
+  if (!navigator.geolocation) {
+    meStop('this browser has no location service'); return;
+  }
+  meBtn.classList.add('on', 'seek');
+  meBtn.setAttribute('aria-pressed', 'true');
+  meBtn.title = 'finding this device\u2019s position\u2026';
+  // The button press is the user gesture iOS requires before the
+  // permission prompt will appear at all.
+  meWatch = navigator.geolocation.watchPosition(pos => {
+    const c = pos.coords;
+    meFix = {lat: c.latitude, lon: c.longitude, acc: c.accuracy,
+             // Course over ground, and null whenever she is not moving.
+             hdg: (c.heading === null || c.heading === undefined
+                   || !isFinite(c.heading) || (c.speed === 0)) ? null
+                  : c.heading};
+    meBtn.classList.remove('seek');
+    meBtn.title = 'hide this device\u2019s position';
+    // Go there once, on the first fix. Pressing a locate button and
+    // staying where you were is not what anyone means by it. After
+    // that it never moves the map again -- following you around while
+    // you are trying to read a chart is worse than useless.
+    if (!meCentred) {
+      meCentred = true;
+      centre = {lat: meFix.lat, lon: meFix.lon};
+      render();
+    } else {
+      meDraw();
+    }
+  }, err => {
+    meStop(err && err.code === 1
+           ? 'location permission was refused for this site'
+           : 'this device could not get a position');
+  }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 20000});
+}
+
+meBtn.onclick = () => { if (meWatch === null) { meStart(); } else { meStop(); } };
+
 const bNau = document.getElementById('bNau');
 const bSat = document.getElementById('bSat');
-function setBase(which, btn, other) {
+function setBase(which) {
   if (base === which) return;
   base = which;
-  btn.classList.add('on'); other.classList.remove('on');
+  bNau.classList.toggle('on', which === 'nautical');
+  bSat.classList.toggle('on', which === 'satellite');
   // Every cached tile belongs to the old layer, so drop them all: the
   // cache key carries the layer, but leaving the nodes behind would
   // show the previous basemap underneath until each was replaced.
@@ -11229,8 +11713,10 @@ function setBase(which, btn, other) {
   document.getElementById('att').textContent = LAYERS[which].att;
   render();
 }
-bNau.onclick = () => setBase('nautical', bNau, bSat);
-bSat.onclick = () => setBase('satellite', bSat, bNau);
+bNau.onclick = () => setBase(base === 'nautical' && oneUp()
+                             ? 'satellite' : 'nautical');
+bSat.onclick = () => setBase(base === 'satellite' && oneUp()
+                             ? 'nautical' : 'satellite');
 
 /* ---- the ruler ------------------------------------------------------
    A desktop tool: drop a pin, then read the distance to the pointer.
@@ -11850,9 +12336,25 @@ try {
 applySplit();
 
 clearScrub();
-const home = document.getElementById('home');
-if (DATA.home) { home.href = DATA.home; } else { home.remove(); }
+// The menu's own Log entry, not a separate link any more. An exported
+// copy of this page has no log behind it, which is what DATA.home being
+// empty means, and then the entry is taken out rather than left dead.
+const home = document.querySelector('.navm a[data-nav="/"]');
+if (home) {
+  if (DATA.home) { home.href = DATA.home; }
+  else { home.closest('li').remove(); }
+}
 document.getElementById('att').textContent = LAYERS[base].att;
+// Into the menu, out of the chart. If the menu is not there for any
+// reason the credit stays where it is rather than disappearing.
+(function () {
+  var ul = document.querySelector('.navm ul');
+  var att = document.getElementById('att');
+  if (!ul || !att) { return; }
+  var li = document.createElement('li');
+  li.appendChild(att);
+  ul.appendChild(li);
+})();
 fillVessels();
 ctxCh = CTX_ALL;
 fillChannels();
@@ -12585,13 +13087,20 @@ def _js_json(obj):
     return json.dumps(obj, ensure_ascii=True).replace("</", "<\\/")
 
 
-def map_html(db_path, pre=None):
-    """The page, with its data inlined. Raises MapUnavailable."""
+def map_html(db_path, pre=None, own=True, nav=""):
+    """The page, with its data inlined. Raises MapUnavailable.
+
+    `own` false strips this boat's position before the data is written
+    into the page, for a guest arriving over the public funnel.
+    """
     # The boat's name comes from the config like every other page's,
     # rather than being written into the source.
     name = wk.STATION_NAME or "Radio Log"
     return (MAP_PAGE
-            .replace("__DATA__", _js_json(map_payload(db_path, pre)))
+            .replace("{{NAV}}", nav)
+            .replace("__DATA__", _js_json(
+                (lambda d: d if own else strip_own(d))(
+                    map_payload(db_path, pre))))
             .replace("{{STATION}}", html.escape(name))
             .replace("__STATION__", _js_json(name)))
 
@@ -12606,7 +13115,7 @@ AIS_PAGE = r"""<!DOCTYPE html>
        --text:#dce7ea;--muted:#8299a2;--accent:#7FB2C4;--warn:#C9A227}
  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);
    font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
- .wrap{max-width:1100px;margin:0 auto;padding:24px 16px 70px}
+ .wrap{padding:14px 16px 70px}
  h1{font-size:19px;margin:0 0 3px} a{color:var(--accent)}
  .sub{color:var(--muted);font-size:13px}
  .cards{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 6px}
@@ -12665,15 +13174,29 @@ AIS_PAGE = r"""<!DOCTYPE html>
  .none{color:var(--muted);padding:26px 0}
  .chk{color:var(--muted);font-size:12.5px;display:flex;gap:5px;
    align-items:center;cursor:pointer;white-space:nowrap}
- .note{color:var(--muted);font-size:12px;margin-top:14px;line-height:1.6}
+ /* One column, the whole width. The line runs long on a wide screen;
+    this is read once and then not again, and a single block under the
+    table is what was asked for. */
+ .note{color:var(--muted);font-size:12px;margin-top:16px;line-height:1.65;
+   padding-top:12px;border-top:1px solid var(--line)}
+ /* Offered only when the server sent no position of its own, which is
+    what a guest over the funnel gets. Nothing to add when distances
+    are already being measured from the boat. */
+ #here{font:inherit;font-size:13px;cursor:pointer;color:var(--muted);
+   background:transparent;border:1px solid var(--line);border-radius:6px;
+   padding:3px 9px}
+ #here:hover{border-color:var(--accent);color:var(--fg)}
+ #here[aria-pressed="true"]{color:#8FD3F4;border-color:#8FD3F4}
+ .card.off{opacity:.4;cursor:default}
 </style></head><body><div class="wrap">
-<h1>AIS targets <a href="/" style="font-size:13px">&larr; back to the log</a><a href="/map" style="font-size:13px;margin-left:12px">map</a></h1>
-<div class="sub" id="sub">loading</div>
+<div class="hrow">{{NAV}}<div class="sub" id="sub">loading</div></div>
 <div class="cards" id="cards"></div>
 <div class="bar">
   <input type="search" id="q" placeholder="filter by name or MMSI" autocomplete="off">
   <label class="chk"><input type="checkbox" id="stale"> show the last
    96 hours</label>
+  <button type="button" id="here" class="chk" aria-pressed="false"
+   hidden>&#9678; use this device&#39;s position</button>
   <span class="sub" id="shown"></span>
 </div>
 <div id="out"></div>
@@ -12702,6 +13225,56 @@ AIS_PAGE = r"""<!DOCTYPE html>
 </div>
 <script>
 let DATA = null, sortKey = "nm", sortAsc = true;
+
+/* Where distances on this page are measured from.
+
+   The boat, when the server sent her position. A guest over the funnel
+   is not told it, so for them the only origin available is their own
+   phone -- which is also the one they want: not how far that ship is
+   from someone else's boat, but how far it is from me. With neither
+   there is no distance and no bearing, and the columns say so rather
+   than showing a number measured from somewhere unstated.
+
+   The figures are filled in here, onto the same `nm` and `brg` the
+   server would have sent, so sorting, the range filter and the columns
+   all work without knowing which origin produced them. */
+let mePos = null;            // {lat, lon} from this device, or null
+let meWatch = null;
+
+function originOf() {
+  if (DATA && DATA.own && DATA.own.lat != null) { return {o: DATA.own, from: "boat"}; }
+  if (mePos) { return {o: mePos, from: "here"}; }
+  return {o: null, from: null};
+}
+
+function nmBrg(o, lat, lon) {
+  const R = 3440.065, rad = Math.PI / 180;
+  const dLat = (lat - o.lat) * rad, dLon = (lon - o.lon) * rad;
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+    + Math.cos(o.lat * rad) * Math.cos(lat * rad)
+    * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const nm = 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  const y = Math.sin(dLon) * Math.cos(lat * rad);
+  const x = Math.cos(o.lat * rad) * Math.sin(lat * rad)
+    - Math.sin(o.lat * rad) * Math.cos(lat * rad) * Math.cos(dLon);
+  return [nm, (Math.atan2(y, x) / rad + 360) % 360];
+}
+
+/* Fill in nm and brg from this device when the server sent none.
+   Never overwrites what the server did send: on the boat's own screens
+   the figures stay the server's, measured from her GPS. */
+function applyOrigin() {
+  const {o, from} = originOf();
+  if (!DATA || !Array.isArray(DATA.targets)) { return from; }
+  if (from !== "here") { return from; }
+  for (const t of DATA.targets) {
+    if (t.lat == null || t.lon == null) { continue; }
+    const [nm, brg] = nmBrg(o, t.lat, t.lon);
+    t.nm = Math.round(nm * 100) / 100;
+    t.brg = Math.round(brg);
+  }
+  return from;
+}
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -12834,6 +13407,9 @@ function render() {
   // vessel once its data passes the DataHub's Target Age, so these are
   // boats that have left rather than boats sitting still.
   const FRESH_S = 3600;
+  // Before anything reads nm or brg.
+  const originFrom = applyOrigin();
+  meBtnState(originFrom);
   const all = DATA.targets || [];
   FAVS = new Set(DATA.favourites || []);
   CAN_WRITE = DATA.writes !== false;
@@ -12875,10 +13451,14 @@ function render() {
   const logged = base.filter(CARD_TESTS.logged).length;
   document.getElementById("cards").innerHTML =
       card(base.length, "targets", "all")
-    + card(near, "within 5 nm", "near")
+    // With no origin there are no distances, so this filter would
+    // silently empty the list. Shown, dimmed, and inert -- it is still
+    // telling you what it would do, and why it cannot.
+    + card(near, "within 5 nm", "near", originFrom === null)
     + card(moving, "under way", "moving")
     + card(logged, "in the log", "logged");
   for (const el of document.querySelectorAll("#cards .card[data-f]")) {
+    if (el.classList.contains("off")) { continue; }
     const pick = () => {
       const f = el.dataset.f;
       if (f === "all") cardFilters.clear();
@@ -12891,10 +13471,15 @@ function render() {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); }
     });
   }
-  document.getElementById("sub").textContent = DATA.own
-    ? "your position " + dm(DATA.own.lat, true) + " " + dm(DATA.own.lon, false)
-      + " · " + named + " of " + all.length + " named"
-    : "no own position yet — distances unavailable";
+  const tail = " \u00B7 " + named + " of " + all.length + " named";
+  document.getElementById("sub").textContent =
+    DATA.own && DATA.own.lat != null
+      ? "your position " + dm(DATA.own.lat, true) + " "
+        + dm(DATA.own.lon, false) + tail
+      : originFrom === "here"
+        ? "range and bearing from this device" + tail
+        : "no position to measure from \u2014 range and bearing"
+          + " unavailable" + tail;
   const bits = [];
   if (rows.length !== base.length) bits.push(rows.length + " of " + base.length);
   if (!showStale && nStale) bits.push(nStale + " stale hidden");
@@ -12936,11 +13521,58 @@ const CARD_TESTS = {
   logged: t => (t.tags || 0) > 0,
 };
 
-function card(n, label, key) {
-  const on = key && key !== "all" && cardFilters.has(key);
-  return '<div class="card' + (on ? " on" : "") + '"'
-    + (key ? ' data-f="' + key + '" role="button" tabindex="0"' : "")
-    + "><b>" + n + "</b><span>" + label + "</span></div>";
+function card(n, label, key, off) {
+  const on = !off && key && key !== "all" && cardFilters.has(key);
+  return '<div class="card' + (on ? " on" : "") + (off ? " off" : "") + '"'
+    + (key && !off ? ' data-f="' + key + '" role="button" tabindex="0"' : "")
+    + (off ? ' title="no position to measure from yet"' : "")
+    + "><b>" + (off ? "\u2013" : n) + "</b><span>" + label + "</span></div>";
+}
+
+/* The button that offers this device's own position, and what it says.
+   Hidden outright when the server already sent a position: there is
+   nothing for it to add on the boat's own screens. */
+function meBtnState(from) {
+  const b = document.getElementById("here");
+  if (!b) { return; }
+  const own = DATA && DATA.own && DATA.own.lat != null;
+  b.hidden = !!own;
+  b.setAttribute("aria-pressed", from === "here" ? "true" : "false");
+  b.textContent = from === "here"
+    ? "\u25ce measuring from this device"
+    : "\u25ce use this device\u2019s position";
+}
+
+function meStop(why) {
+  if (meWatch !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(meWatch);
+  }
+  meWatch = null; mePos = null;
+  // Figures derived from the device are now meaningless, and the next
+  // poll would not clear them: they were written onto DATA in place.
+  if (DATA && Array.isArray(DATA.targets) && !(DATA.own && DATA.own.lat != null)) {
+    for (const t of DATA.targets) { t.nm = null; t.brg = null; }
+  }
+  // The range filter cannot survive losing the thing it filters on.
+  cardFilters.delete("near");
+  const b = document.getElementById("here");
+  if (b && why) { b.title = why; }
+  render();
+}
+
+function meStart() {
+  if (!navigator.geolocation) { meStop("this browser has no location service"); return; }
+  const b = document.getElementById("here");
+  if (b) { b.title = "finding this device\u2019s position\u2026"; }
+  meWatch = navigator.geolocation.watchPosition(pos => {
+    mePos = {lat: pos.coords.latitude, lon: pos.coords.longitude};
+    if (b) { b.title = "distances and bearings are from this device"; }
+    render();
+  }, err => {
+    meStop(err && err.code === 1
+           ? "location permission was refused for this site"
+           : "this device could not get a position");
+  }, {enableHighAccuracy: true, maximumAge: 10000, timeout: 20000});
 }
 let FAVS = new Set();
 // Writes are refused over the public funnel, where the star would be
@@ -13062,6 +13694,9 @@ document.addEventListener("click", e => {
 
 document.getElementById("q").addEventListener("input", render);
 document.getElementById("stale").addEventListener("change", load);
+document.getElementById("here").addEventListener("click", () => {
+  if (meWatch === null) { meStart(); } else { meStop(null); }
+});
 load();
 // Not while a label is being typed: the redraw would take the box and
 // whatever is half-written in it.
@@ -13078,7 +13713,7 @@ USAGE = r"""<!DOCTYPE html>
        --text:#dce7ea;--muted:#8299a2;--accent:#7FB2C4;--warn:#C9A227}
  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);
    font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
- .wrap{max-width:1040px;margin:0 auto;padding:24px 16px 70px}
+ .wrap{padding:14px 16px 70px}
  h1{font-size:19px;margin:0 0 3px} h2{font-size:14px;margin:26px 0 9px;
    color:var(--muted);text-transform:uppercase;letter-spacing:.6px;font-weight:600}
  a{color:var(--accent)} .sub{color:var(--muted);font-size:13px}
@@ -13131,9 +13766,8 @@ USAGE = r"""<!DOCTYPE html>
  td .ua{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
    max-width:30ch;word-break:normal}
 </style></head><body><div class="wrap">
-<h1>Usage</h1>
-<div class="sub"><a href="/">&larr; back to the log</a></div>
 <div class="bar">
+  {{NAV}}
   <label class="sub" for="d">Window</label>
   <select id="d">
     <option value="1">last 24 hours</option>
@@ -13414,6 +14048,29 @@ class Handler(BaseHTTPRequestHandler):
     def writes_allowed(self):
         """Whether this request may change anything."""
         if web_config().get("funnel_writes", False):
+            return True
+        return self.request_source()[2] in self.WRITE_ROUTES
+
+    def _nav(self, current):
+        """This request's navigation menu.
+
+        Built per request rather than once, because what belongs in it
+        depends on where the request came from -- see nav_html.
+        """
+        try:
+            db = self.data.db_path
+        except Exception:                              # noqa: BLE001
+            db = None
+        return nav_html(current, self.request_source()[2], db)
+
+    def own_allowed(self):
+        """Whether this request may learn where this boat is.
+
+        Same trusted set as writes, and for the same reason: "unknown"
+        is not in it, so a request we cannot place is told nothing
+        rather than given the benefit of the doubt.
+        """
+        if web_config().get("funnel_own_position", False):
             return True
         return self.request_source()[2] in self.WRITE_ROUTES
 
@@ -13742,7 +14399,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
 
         if path == "/":
-            self._send(200, page_html().encode("utf-8"), "text/html; charset=utf-8")
+            self._send(200, page_html(self._nav("/")).encode("utf-8"),
+                       "text/html; charset=utf-8")
             return
 
         if path == "/robots.txt":
@@ -13781,7 +14439,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/context":
-            self._send(200, context_html().encode("utf-8"),
+            self._send(200, context_html(self._nav("/context")).encode("utf-8"),
                        "text/html; charset=utf-8")
             return
 
@@ -13800,7 +14458,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/search":
-            self._send(200, search_html().encode("utf-8"),
+            self._send(200, search_html(self._nav("/search")).encode("utf-8"),
                        "text/html; charset=utf-8")
             return
 
@@ -13836,12 +14494,12 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/export":
-            self._send(200, export_html().encode("utf-8"),
+            self._send(200, export_html(self._nav("/export")).encode("utf-8"),
                        "text/html; charset=utf-8")
             return
 
         if path == "/brief":
-            self._send(200, brief_html().encode("utf-8"),
+            self._send(200, brief_html(self._nav("/brief")).encode("utf-8"),
                        "text/html; charset=utf-8")
             return
 
@@ -13937,7 +14595,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/ais":
-            self._send(200, AIS_PAGE.encode("utf-8"),
+            self._send(200, AIS_PAGE.replace("{{NAV}}", self._nav("/ais"))
+                            .encode("utf-8"),
                        "text/html; charset=utf-8")
             return
 
@@ -13967,6 +14626,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 out = map_payload(self.data.db_path,
                                   since_t=st, since_h=sh)
+                if not self.own_allowed():
+                    out = strip_own(out)
             except MapUnavailable as exc:
                 self._send(200,
                            json.dumps({"ok": False,
@@ -14026,7 +14687,9 @@ class Handler(BaseHTTPRequestHandler):
                 # radio and so appear in no message at all.
                 body = map_html(self.data.db_path,
                                 pre if (pre["t"] or pre["at"]
-                                        or pre["mmsi"]) else None)
+                                        or pre["mmsi"]) else None,
+                                own=self.own_allowed(),
+                                nav=self._nav("/map"))
             except MapUnavailable as e:
                 # 503 rather than 404: the page exists, its data
                 # does not yet. That is the difference between
@@ -14055,6 +14718,8 @@ class Handler(BaseHTTPRequestHandler):
                 hrs = 0
             pay = ais_targets_payload(self.data.db_path,
                                       max(0, min(hrs, MAP_MAX_HOURS)))
+            if not self.own_allowed():
+                pay = strip_own(pay)
             # Whether pinning is possible at all, decided by the same
             # gate every write goes through. Told to the page rather
             # than left for it to discover by failing.
@@ -14069,7 +14734,8 @@ class Handler(BaseHTTPRequestHandler):
                                 b"in watchkeeper.toml)",
                            "text/plain; charset=utf-8")
                 return
-            self._send(200, USAGE.encode("utf-8"),
+            self._send(200, USAGE.replace("{{NAV}}", self._nav("/usage"))
+                            .encode("utf-8"),
                        "text/html; charset=utf-8")
             return
 
@@ -14127,21 +14793,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/report":
-            if not thermal_report_on():
-                self._send(404, b"the thermal report is switched off "
-                                b"(set thermal_report = true under [web] "
-                                b"in watchkeeper.toml)",
-                           "text/plain; charset=utf-8")
-                return
-            self._send(200, report_html().encode("utf-8"),
+            self._send(200, report_html(self._nav("/report")).encode("utf-8"),
                        "text/html; charset=utf-8")
             return
 
         if path == "/api/thermal":
-            if not thermal_report_on():
-                self._send(404, b'{"error":"the thermal report is '
-                                b'switched off"}', "application/json")
-                return
             q = urllib.parse.parse_qs(self.path.partition("?")[2])
             now = time.time()
             try:
@@ -14183,6 +14839,10 @@ class Handler(BaseHTTPRequestHandler):
                     "favourites": favourite_mmsis(self.data.db_path),
                     "favourites_near": favourites_near(self.data.db_path),
                 }
+                # The chip still names her and gives her speed, which
+                # is the part that is not about where we are.
+                if not self.own_allowed():
+                    payload = strip_own(payload)
             except sqlite3.Error as e:
                 self._send(503, json.dumps({"error": str(e)}).encode(),
                            "application/json")
@@ -14236,7 +14896,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path in ("/internals", "/internals.html"):
-            self._serve_docs(self.INTERNALS_PATH, "internals.html")
+            self._serve_docs(self.INTERNALS_PATH, "internals.html",
+                             current="/internals")
             return
 
         self._send(404, b"not found", "text/plain")
@@ -14461,7 +15122,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, self.DOC_IMAGE_TYPES[ext],
                    {"Cache-Control": "public, max-age=86400"})
 
-    def _serve_docs(self, path=None, name="docs.html"):
+    def _serve_docs(self, path=None, name="docs.html", current="/docs"):
+        """The manuals, which are files on disk rather than templates.
+
+        The navigation menu is injected here, at a <!--NAV--> marker, so
+        that the manual stays a plain HTML file anybody can open directly
+        while still carrying the same menu as every generated page. An
+        older copy without the marker is served exactly as it is: a
+        missing menu is a far better failure than a mangled page.
+        """
         try:
             with open(path or self.DOCS_PATH, "rb") as f:
                 body = f.read()
@@ -14473,6 +15142,9 @@ class Handler(BaseHTTPRequestHandler):
                         ).encode("utf-8"),
                        "text/plain; charset=utf-8")
             return
+        if b"<!--NAV-->" in body:
+            body = body.replace(b"<!--NAV-->",
+                                self._nav(current).encode("utf-8"), 1)
         self._send(200, body, "text/html; charset=utf-8")
 
     def _serve_bundle(self, msg_id):
