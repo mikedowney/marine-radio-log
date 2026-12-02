@@ -25,6 +25,14 @@ keeping a watch on 16.
 - **Every transmission recorded** and playable from the browser. Download one
   clip, or tick several and take them away as a single zip with the audio and
   the transcript side by side.
+- **Recordings expire on age, the log does not.** Audio is kept for
+  `audio_hours` — a fortnight by default — and the AIS track beside it expires
+  with it, so a message, its clip and the picture around it go together. The
+  written log is kept indefinitely.
+- **A log you can bound.** A **Window** dropdown chooses how far back the log
+  reaches — an hour, six, twelve, a day, thirty-six, forty-eight — and it opens
+  on twelve. The filter is applied in the query, not in the browser, so a phone
+  on a slow link asks for a day and gets a day. It still updates live.
 - **Two-pass transcription**, running locally — no internet, no cloud, no
   account. Parakeet reads everything; `medium.en` re-reads what Parakeet
   struggled with. See [transcription](#transcription-two-passes).
@@ -52,14 +60,22 @@ keeping a watch on 16.
   it by name, so a hail reads *RESOLUTE* rather than an unattributed voice. See
   [AIS, DSC and the map](#ais-dsc-and-the-map).
 - **A chart with the traffic on it.** Tagged transmissions as pins, every
-  moving vessel as a heading arrow coloured by speed, a 24-hour replay you can
-  scrub or play back at 60×, a distance tool, and a side log that tails live.
+  moving vessel as a heading arrow coloured by speed, a replay over a window
+  you choose — an hour up to a fortnight — that you can scrub or play back at
+  60×, a distance tool, and a side log that tails live.
 - **DSC decoding on Ch70**, so the digital calls that precede a voice exchange
   are logged with it rather than heard as a burst of noise.
 - **Favourites and proximity alerts.** Pin the vessels you care about; the log
   tells you when one of them is close and moving.
 - **A thermal report**, because on a Pi this is a thermal problem as much as a
-  radio one. See below.
+  radio one. It also graphs front-end bleedthrough, which is how you tell
+  whether the tuner gain is right for where you are moored. See below.
+- **One menu for every page.** The log, the map, the AIS page, search, export,
+  the brief, the thermal report and both manuals hang off a single navigation
+  menu rather than a row of header links that ran out of room.
+- **A guest view.** Hand the link to someone and they get the log and the map
+  without the controls that change anything — no corrections, no deletions, no
+  configuration.
 - **A usage log**, for when you have handed the link to other people: unique
   addresses per day, how each one reached the box, and names you can put to
   them. See [who is using it](#seeing-who-has-used-it).
@@ -124,6 +140,16 @@ way and are documented in `docs.html` §4.15:
 
 `/report` plots SoC temperature against messages per bucket on one axis, which
 is what separates "this cooler is worse" from "that hour was busier".
+
+It also plots **bleedthrough events per hour**. One strong transmission on a
+channel you are not demodulating can open several squelches at once, which
+reaches the log as a cluster of failed DSC decodes that are all the same audio.
+Those clusters are counted by timestamp — two or more channels opening inside
+about a second and a half — and shown with a bleed/hour figure and a share of
+all openings. The point of it is the gain decision: next to a busy commercial
+harbour the front end has to be backed off, somewhere quiet it can go up and
+the sensitivity comes back, and this is how you see which regime you are in
+before and after a change.
 
 ![The thermal report: SoC temperature, fan RPM and message rate on one axis](docs/thermal.jpg)
 
@@ -322,21 +348,44 @@ python3 -m venv ~/venv_wx
 ~/venv_wx/bin/pip install -r requirements.txt
 
 # 4. The program files
-cp watchkeeper.py webui.py asr_engines.py docs.html refresh.sh brief_prompt.txt ~/
+cp watchkeeper.py webui.py asr_engines.py ~/
+cp docs.html internals.html refresh.sh brief_prompt.txt ~/
+cp -r docs ~/                                      # the manual's screenshots
 cp ais_ingest.py ais_match.py dsc_decode.py ~/     # optional: AIS and DSC
 cp watchkeeper.example.toml ~/watchkeeper.toml      # then edit it
 
-# 5. Recordings in RAM, to spare the SD card
+# 5. Somewhere for the recordings
 mkdir -p ~/watchkeeper/audio
-echo "tmpfs $HOME/watchkeeper/audio tmpfs defaults,noatime,nosuid,size=768M,mode=0755,uid=$(id -u),gid=$(id -g),nofail 0 0" | sudo tee -a /etc/fstab
-sudo systemctl daemon-reload
-sudo mount ~/watchkeeper/audio
 ```
 
-Size that tmpfs against `max_messages`, not against a guess: recordings measure
-about **245 KB each** at 16 kHz mono, so the default 2,000-message ring needs
-roughly 500 MB and 768 MB leaves headroom. `nofail` matters — without it, a
-mount that fails at boot stops the Pi reaching a login prompt.
+**Leave the recordings on the card.** Earlier versions of this document had you
+mount that directory as a tmpfs to spare the card, and the AIS track database
+with it. Do not. Two things are wrong with it:
+
+- **A reboot loses everything that was not yet transcribed**, and until
+  recently it also pruned the written log down to whatever audio survived.
+  `reconcile()` now keeps the row and marks the recording gone, so the text
+  survives — but the audio does not.
+- **It competes with the second-pass model for RAM.** On an 8 GB Pi running
+  `medium.en`, a gigabyte of recordings in RAM is the difference between
+  comfortable and a hard lockup. One was traced to exactly this: 2.8 GB
+  baseline, ~2 GB of model, ~1 GB of tmpfs, and glibc holding freed arenas on
+  top.
+
+The wear arithmetic does not justify it either. At about **245 KB** per
+recording and a fortnight's retention, a busy marine installation writes on the
+order of a gigabyte a month. A high-endurance card is rated in the tens of
+thousands of hours of continuous video — hundreds of times that. Size the
+*card* against `audio_hours`, not the other way round:
+
+```
+messages per day  ×  audio_hours/24  ×  mean duration  ×  32 KB/s
+```
+
+If you do still want it in RAM, `nofail` matters in the fstab line — without
+it, a mount that fails at boot stops the Pi reaching a login prompt — and note
+that `cgroup_disable=memory` on the Raspberry Pi OS kernel command line makes
+systemd's `MemoryMax` silently inert, so the usual safety net is not there.
 
 Then run it:
 
@@ -376,7 +425,7 @@ source's UDP broadcast on port 11101 and then connects to it on TCP 11102; if
 yours does not announce itself, give it the address directly:
 
 ```bash
-python3 ~/ais_ingest.py --host 192.168.1.50
+python3 ~/ais_ingest.py --host 192.0.2.50   # your source's address
 ```
 
 `--selftest` checks the decoder without a live feed, and `--once N` runs for N
@@ -443,6 +492,27 @@ collapses — which is what a disconnected antenna looks like.
 
 Six presets ship as examples: three marine, two SoCal aviation, and one for
 weather and AIS.
+
+### How long things are kept
+
+Two knobs, and only the first is the real policy:
+
+```toml
+[radio]
+audio_hours  = 336      # a fortnight: how long a recording is kept
+max_messages = 40000    # a ceiling on rows, whatever the clock says
+```
+
+`audio_hours` is the rule. It matches `TRACK_HOURS` in `ais_ingest.py`, so a
+message, its recording and the AIS track beside it expire together.
+`max_messages` is a backstop for a storm day rather than a retention setting —
+and deliberately generous, because the written log costs almost nothing to keep
+and the recordings are what take the space.
+
+The age sweep exempts the newest 500 rows by id. A Pi has no real-time clock:
+it boots with the last shutdown's time and NTP steps it later, so `started_at`
+can be badly wrong for the first minutes of a boot, while id — being insertion
+order — cannot jump.
 
 ### Surveying your location
 
@@ -681,9 +751,12 @@ Served at `/map`. Two modes, chosen with the toggle in the bar:
 - **Vessels** — every vessel currently moving, drawn as a heading arrow
   coloured by speed over ground. This is the default.
 
-The timeline along the bottom scrubs the last 24 hours. Drag it and the fleet
+The timeline along the bottom scrubs the window chosen in the **Window**
+dropdown, which runs from an hour out to a fortnight. Drag it and the fleet
 moves to where it was at that moment, interpolated between recorded fixes;
-press play and it runs at 60×. Positions for a scrubbed moment are computed
+press play and it runs at 60×. A vessel that stops partway through a replay
+changes to the at-rest marker and stays on the chart, rather than vanishing as
+though she had left the area. Positions for a scrubbed moment are computed
 server-side, because the alternative — shipping every track to the browser — is
 890 KB a day for no benefit.
 
@@ -917,6 +990,7 @@ troubleshooting.
 | `docs.html` | The user's manual, served at `/docs` — what the log shows, the map, the AIS page, export and the brief |
 | `internals.html` | The technical manual, served at `/internals` — signal path, decoders, AIS, configuration |
 | `docs/` | The user manual's screenshots |
+| `strip_c2pa.py` | Removes provenance blocks from a screenshot before it is published, losslessly |
 | `nightly_recycle.py` | Optional: restarts the receiver when memory is high and the log is idle |
 | `test_dsp.py` | DSP test suite — run after any change to the signal path |
 | `systemd/` | Templated units for running at boot, including the optional AIS ingest |

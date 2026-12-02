@@ -31,39 +31,44 @@
 # ---------------------------------------------------------------------
 #  The Pi runs from a microSD card, and the recordings are essentially all of
 #  the write traffic: about 1.25 MB/min of audio against roughly 10 KB/min of
-#  database. Putting just the audio on tmpfs removes around 99% of the writes
-#  for the cost of some RAM.
+#  database.
 #
-#  The cost is that recordings do not survive a reboot. The database stays on
-#  the card either way, and any row whose WAV has gone is dropped at startup,
-#  so the log never lists something it cannot play.
+#  KEEP THEM ON THE CARD. Nothing here needs changing for that -- base_dir is
+#  on the card and audio_dir defaults to base_dir/audio.
 #
-#  THIS IS ALREADY SET UP. audio_dir stays commented out below because the
-#  default (base_dir/audio) is exactly where the mount is. The live fstab line
-#  on watchkeeper-pi is:
+#  Until 2 December this file told you to mount audio_dir as a tmpfs to spare
+#  the card, and gave sizing arithmetic for it. That advice is withdrawn, for
+#  two reasons found the hard way:
 #
-#    tmpfs /home/pi/watchkeeper/audio tmpfs \
-#          defaults,nofail,noatime,size=768M,uid=1000,gid=1000,mode=0755 0 0
+#    1. A reboot loses every recording, including the ones not yet
+#       transcribed. The database is on the card either way, so the written
+#       log survives -- reconcile() marks the audio gone and keeps the row --
+#       but the audio itself does not.
 #
-#  nofail matters: without it a mount that fails to come up blocks boot on a
-#  headless machine. With it, boot continues and the writes land on the card
-#  instead -- which the receiver warns about at startup, so watch for that
-#  line rather than assuming the mount is there.
+#    2. It competes with the second-pass model for RAM. On an 8 GB Pi running
+#       medium.en, a gigabyte of recordings in RAM is the difference between
+#       comfortable and a hard lockup: 2.8 GB baseline, ~2 GB of model, ~1 GB
+#       of tmpfs, and glibc holding freed arenas on top of that. Note that
+#       cgroup_disable=memory on the Raspberry Pi OS kernel command line makes
+#       systemd's MemoryMax silently inert, so that safety net may not be
+#       there either.
 #
-#  SIZING. Measured 3 Oct at max_messages = 1000: 1000 files, 240 MB, about
-#  245 KB each (7.6 s average at 16 kHz / 16-bit = 32 KB/s). That is steady
-#  state, not a point on the way up -- the ring is full, so 240 MB is the
-#  ceiling. 768M is 32% used and holds roughly 2500 recordings, so
-#  max_messages has room to grow to about 2000 before the mount constrains it.
+#  The wear arithmetic does not justify it. A recording averages about 245 KB
+#  (7.6 s at 16 kHz / 16-bit = 32 KB/s), so a fortnight of busy marine traffic
+#  is on the order of a gigabyte a month. A high-endurance card is rated in
+#  the tens of thousands of hours of continuous video -- hundreds of times
+#  that. Size the card against audio_hours:
 #
-#  Check it with:   df -h ~/watchkeeper/audio
+#    messages per day  x  audio_hours/24  x  mean duration  x  32 KB/s
 #
-#  A USB SSD is the other answer: keeps the recordings, removes the wear
-#  question entirely, and costs a port.
+#  Check it with:   df -h ~/watchkeeper
+#
+#  A USB SSD remains the belt-and-braces answer: removes the wear question
+#  entirely, and costs a port.
 
 [storage]
 base_dir  = "~/watchkeeper"
-# audio_dir = "~/watchkeeper/audio"    # point at a tmpfs mount to spare the card
+# audio_dir = "~/watchkeeper/audio"    # the default; keep it on the card
 # db_path   = "~/watchkeeper/watchkeeper.db"
 
 
@@ -163,8 +168,23 @@ gain         = "15.7"      # dB. "0" selects the tuner's own AGC, NOT zero gain.
                            # 37.2  38.6  40.2  42.1  43.4  43.9  44.5  48.0  49.6
 ppm          = "0"         # The RTL-SDR Blog V4 has a 1 PPM TCXO, so 0 is fine.
 device_index = "0"
-max_messages = 2000        # Recordings kept, deleted with their database row.
-                           # Eviction is strictly oldest-first by message id.
+audio_hours  = 336         # How long a recording is kept, in hours. 336 is a
+                           # fortnight, matching TRACK_HOURS in ais_ingest.py,
+                           # so a message, its recording and the AIS track
+                           # beside it expire together. THIS is the retention
+                           # rule.
+                           #
+                           # The age sweep exempts the newest 500 rows by id.
+                           # A Pi has no real-time clock: it boots with the
+                           # last shutdown's time and NTP steps it later, so
+                           # started_at can be badly wrong for the first
+                           # minutes of a boot, while id -- insertion order --
+                           # cannot jump.
+max_messages = 40000       # Ceiling on rows, whatever the clock says. A
+                           # backstop for a storm day, not the policy; set it
+                           # generously, because the written log costs almost
+                           # nothing to keep and the recordings are what take
+                           # the space. Eviction is oldest-first by message id.
                            # Nothing is ever dropped for transcribing badly --
                            # a message that has appeared in the log stays there
                            # until it is genuinely the oldest thing in it.
