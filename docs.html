@@ -178,7 +178,7 @@
   <!--NAV-->
   <h1>User's manual</h1>
   <span class="sp"></span>
-  <span class="meta">revised 1 December 2026</span>
+  <span class="meta">revised 2 December 2026</span>
   <a href="/internals">Technical manual &rarr;</a>
 </div>
 
@@ -242,6 +242,12 @@ current.</p>
 top left of every page; below it the sliders, the channel legend with its
 counts, and the traffic, newest first.</figcaption></figure>
 
+
+<p>One thing is missing on a phone: the coordinate converter below the
+channel legend. Typing a position read off the radio into a phone, one
+handed, on a moving boat is not something anyone does, and it was costing
+four rows of a screen whose whole job is showing traffic. It is still there
+on a larger screen.</p>
 
 <h3 id="menu">Moving between pages</h3>
 
@@ -364,6 +370,22 @@ same log.</p>
   <tr><td><b>Hide No Speech</b></td>
       <td>Hides rows where nothing intelligible was found. The recording is
           still there; it is only hidden from the list.</td></tr>
+  <tr><td>A muted speaker, where the download arrow goes</td>
+      <td>The transmission is in the log but the recording has gone &mdash;
+          aged out, or lost to a reboot before the recordings were moved to
+          the card. The row stays and so does the transcript; there is just
+          nothing left to play.</td></tr>
+  <tr><td><b>Window</b></td>
+      <td>How far back the log reaches: an hour, six, twelve, a day, thirty-six
+          hours or two days. It opens on the last twelve hours every time,
+          which is the right thing for a watch you are standing, and it is not
+          remembered between visits. Whatever you pick, you get all of it
+          &mdash; the window is not quietly trimmed to a row count. It stops
+          at two days because beyond that the answer is megabytes of
+          transcript down whatever link you are on; for older traffic use
+          <a href="#finding">Search</a>, which is built for it. Unlike the
+          sliders beside it, this one asks the receiver for more; the others
+          only hide what has already arrived.</td></tr>
   <tr><td><b>AutoPlay</b></td>
       <td>Plays each new message as it arrives. It respects your filters, so
           a muted channel stays silent.</td></tr>
@@ -441,19 +463,24 @@ offers:</p>
 <figcaption>Context: one transmission with a hundred either side of it on the same channel, the one you clicked highlighted. A reported vessel fire turns out to be a grill. Note that every row says <i>no audio</i> &mdash; the recordings aged out weeks ago and the transcripts did not.</figcaption></figure>
 
 <p>Context is worth knowing about because it outlives the recording. Audio is
-kept for days; the written log is kept for good, so a conversation from last
-month can still be read in full long after there is anything left to play.</p>
+kept for a fortnight; the written log is kept for good, so a conversation from
+last month can still be read in full long after there is anything left to
+play.</p>
 
 <p>The search is in the address of the page, so a set of results can be
 bookmarked or sent to somebody.</p>
 
 <div class="warn-box">
   <b>Recordings do not last forever</b>
-  <p>Audio is kept in memory to spare the memory card, which means
-  <strong>every recording is lost when the Pi reboots or loses power</strong>,
-  and older ones are discarded as new traffic arrives. The written log
-  survives; the sound does not.</p>
-  <p>If a clip matters, download it the day you hear it.</p>
+  <p>Audio is kept for <strong>fourteen days</strong> and then discarded, on
+  the same clock as the AIS tracks, so a recording and the chart picture that
+  goes with it expire together. The written log is kept for good.</p>
+  <p>Until 1 December 2026 the recordings were held in memory rather than on
+  the card, which meant a reboot took every one of them and only about two
+  days were kept at all. They are on the card now and survive a restart. If
+  you are reading an older part of the log, that is why a stretch of it has
+  transcripts and no sound.</p>
+  <p>A clip you expect to want in a month is still worth downloading.</p>
 </div>
 
 <!-- ========================================================= -->
@@ -594,6 +621,14 @@ quicker and truer, since none of them were going anywhere. Pause and it
 loads again for wherever you have ended up. While the replay is actually
 running the button is greyed out, because that is when it is holding still
 on purpose.</p>
+
+<p>A vessel that comes to anchor while you are watching stays on the chart
+and changes to the at-rest mark, rather than vanishing at the moment she
+stops. She is still reporting &mdash; a vessel at anchor sends a position
+every few minutes instead of every few seconds &mdash; so the map keeps
+drawing her. One that leaves the area stops reporting altogether and does
+disappear, which is the honest answer for her: the map will not hold a
+vessel in place after it has lost track of her.</p>
 
 <h3 id="range">A range of your own</h3>
 
@@ -943,6 +978,31 @@ box.</p>
 dropping audio, and the log shows <b>THROTTLED</b> while that is happening.
 Recording continues; the text simply arrives late.</p>
 
+<h3 id="bleed">Bleedthrough</h3>
+
+<p>The violet bars along the bottom count <b>bleedthrough</b> events: several
+channels opening within a second and a half of each other. Only one
+transmission can be on the air at a time on a given frequency, so that is one
+signal strong enough to push through the filters on all of them at once. It
+shows up as the same audio recorded several times over, a voice attributed to
+a channel nobody spoke on, and a Ch70 copy filed as a DSC failure when there
+was no DSC there to find.</p>
+
+<p>Two figures in the row above go with it: <b>bleed / hour</b> and
+<b>bleed share</b>, the share being the percentage of everything heard that
+was not real. The share is the more useful of the two because it does not
+care how busy the water is, so a quiet anchorage and a container port can be
+compared directly.</p>
+
+<p>The bars are on their own scale rather than against the message count: by
+count they are a small part of a busy hour and would be two pixels tall. The
+number beside the top of the violet is the busiest bucket.</p>
+
+<p>What to expect: a high, flat reading alongside a commercial harbour, and
+close to nothing offshore. It is worth knowing your own baseline, because the
+thing to watch for is a change &mdash; a sharp rise after turning the front
+end gain up is the signal to put it back.</p>
+
 <!-- ========================================================= -->
 <h2 id="readability">10. What the percentage actually measures</h2>
 
@@ -1002,7 +1062,7 @@ decoders work, how to change the configuration &mdash; is in the
 <a href="/internals">technical manual</a>.</p>
 
 <footer>
-  <p>Radio Log &middot; user's manual &middot; revised 1 December 2026.</p>
+  <p>Radio Log &middot; user's manual &middot; revised 2 December 2026.</p>
   <p><a class="toplink" href="/internals">Technical manual &rarr;</a>
      &nbsp;&middot;&nbsp;
      <a class="toplink" href="/">&larr; back to the log</a></p>
