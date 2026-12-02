@@ -161,7 +161,7 @@
   <!--NAV-->
   <h1>Technical manual</h1>
   <span class="sp"></span>
-  <span class="meta">revised 21 November 2026</span>
+  <span class="meta">revised 2 December 2026</span>
   <a href="/docs">&larr; User's manual</a>
 </div>
 
@@ -457,7 +457,7 @@ is an input only.</p>
   <line x1="238" y1="306" x2="238" y2="404" stroke="var(--dimmer)" stroke-width="1.2" marker-end="url(#ah)"/>
 
   <rect x="150" y="406" width="176" height="44" rx="4" fill="var(--panel)" stroke="var(--line)" stroke-width="1.2"/>
-  <text x="238.0" y="426.0" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="600">WAV on tmpfs</text>
+  <text x="238.0" y="426.0" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="600">WAV on the card</text>
   <text x="238.0" y="442.0" text-anchor="middle" fill="var(--dim)" font-size="11">+ database row</text>
 
   <line x1="326" y1="428" x2="372" y2="428" stroke="var(--dimmer)" stroke-width="1.2" marker-end="url(#ah)"/>
@@ -1838,10 +1838,28 @@ export and in the pin's tooltip.</p>
 
 <h3 id="retention">3.13 Retention</h3>
 
-<p>The database keeps the most recent <code>max_messages</code> rows — 100 by
-default, 2000 on the boat since 4 October — and deletes the oldest by message id. Nothing else is considered:
-status, transcription outcome and quality score play no part. Deleting a row
-deletes its WAV with it. Pruning runs once a minute.</p>
+<p>A recording is kept for <code>audio_hours</code> — 336, a fortnight,
+matching <code>TRACK_HOURS</code> in <code>ais_ingest.py</code> so a clip and
+the AIS track beside it expire together. <code>max_messages</code> survives as
+a ceiling rather than the rule: 40000 on the boat, which is what stops a storm
+day or a stuck squelch filling the card between one prune and the next. In
+ordinary weather it never binds. Nothing else is considered: status,
+transcription outcome and quality score play no part. Deleting a row deletes
+its WAV with it. Pruning runs once a minute.</p>
+
+<div class="warn-box">
+  <b>The clock is not trusted for this</b>
+  <p>Age is measured against <code>started_at</code>, and this box has no
+  battery-backed clock: it boots with whatever the last shutdown left behind
+  and NTP steps it once the network is up. A row written in that window can
+  carry a timestamp hours or days wrong, and an age rule alone would then
+  delete a message recorded minutes ago.</p>
+  <p><code>PRUNE_FLOOR</code> — 500 — exempts the newest rows by id from the
+  age rule. Row id is insertion order and cannot jump. A stepped clock can
+  therefore cost you old-looking rows but never the watch you are standing.
+  The count ceiling still applies to those rows, by id, which has the same
+  immunity.</p>
+</div>
 
 <div class="warn-box">
   <b>Why it is not cleverer than that</b>
@@ -1861,10 +1879,11 @@ deletes its WAV with it. Pruning runs once a minute.</p>
   only key, and the id is the only clock that never disagrees with itself.</p>
 </div>
 
-<p>If noise is genuinely crowding out real traffic, the answer is a larger
-<code>max_messages</code> rather than a smarter eviction rule — bearing in mind
-that recordings live in RAM, so raising it means raising the tmpfs size too, at
-roughly 1&nbsp;MB per thirty-second message.</p>
+<p>If noise is genuinely crowding out real traffic, the answer is a longer
+<code>audio_hours</code> rather than a smarter eviction rule. Recordings are on
+the card now, so the budget is tens of gigabytes rather than the gigabyte and a
+half of RAM it used to be: at the measured 390&nbsp;KB a clip and about 1200
+messages a day, a fortnight is roughly 6.5&nbsp;GB.</p>
 
 <div class="warn-box">
   <b>Two numbers that have to move together</b>
@@ -1872,12 +1891,15 @@ roughly 1&nbsp;MB per thirty-second message.</p>
   <code>webui.py</code> has its own fetch limit, and the page shows only what
   it asks for. Raise one without the other and the log silently displays a
   fraction of what is retained, with nothing to indicate it.</p>
-  <p>Second pair: <code>max_messages</code> and the size of the tmpfs. The
-  ring has to fit in the mount, and the rule is</p>
-  <pre><code>max_messages  &times;  mean duration  &times;  32 KB/s   &le;   tmpfs size</code></pre>
-  <p>Measured 7&nbsp;October: mean duration 12.3&nbsp;s, so 386&nbsp;KB a
-  recording and 771&nbsp;MB for a 2000-message ring. The mount was 768&nbsp;MB
-  and it filled.</p>
+  <p>Second pair: <code>audio_hours</code> and free space on the card:</p>
+  <pre><code>messages per day  &times;  audio_hours/24  &times;  mean duration  &times;  32 KB/s</code></pre>
+  <p>Measured 2&nbsp;December: mean duration 12.3&nbsp;s, so 390&nbsp;KB a
+  recording, 1212 messages a day, about 6.5&nbsp;GB for a fortnight. A storm
+  day runs to 2340 messages, so budget nearer 12&nbsp;GB.</p>
+  <p>Until 1&nbsp;December this read <code>max_messages &times; mean duration
+  &times; 32&nbsp;KB/s &le; tmpfs size</code>, because the recordings were in
+  RAM and the mount was the binding constraint. It is not any more, and the
+  retention is set in time rather than in rows.</p>
 </div>
 
 <div class="warn-box">
@@ -1929,11 +1951,18 @@ about tidiness rather than space.</p>
 <p>Two tables sit alongside <code>messages</code> and are never pruned with
 it. Both exist because the live log is the wrong shape for analysis.</p>
 
-<p><code>messages</code> is capped at <code>max_messages</code> and every row
-whose WAV has gone is dropped at startup — which, with recordings on tmpfs,
-means the entire table after a reboot. That is correct for a log you play
-back and useless for comparing yesterday against today. Two days of gain
-experiments were lost to it before this existed.</p>
+<p><code>messages</code> expires on <code>audio_hours</code>, and a row whose
+WAV has gone has its path cleared at startup by <code>reconcile()</code>. Until
+1&nbsp;December that row was <em>deleted</em>, on the reasoning that the log
+should not offer a play control that cannot work — and with the recordings on
+tmpfs, a reboot therefore emptied the whole table. It cost 3000 messages on
+1&nbsp;December, and two days of gain experiments before this table existed.
+The trade was the wrong way round: the transcript is what the log is read for,
+and the recording matters only for the few messages worth hearing in the
+speaker&rsquo;s own voice. The row stays now, with an empty
+<code>audio_path</code> — the column is <code>NOT NULL</code>, so the empty
+string is the marker, and every reader already treats it as absent — and the
+interface draws it without a play control.</p>
 
 <h4>history</h4>
 
@@ -1982,6 +2011,31 @@ except on a custom range, which stays where you put it.</p>
 looks worse may simply have had a busier hour, and the message-rate bars are
 what tell the two apart. The amber marks along the bottom are decodes held for
 heat.</p>
+
+<p>The violet bars added on 1&nbsp;December count <strong>bleedthrough</strong>
+events &mdash; openings on two or more different channels within
+<code>BLEED_WINDOW_S</code> (1.5&nbsp;s) of each other. Only one transmission
+can occupy a frequency at a time, so that is one signal strong enough to push
+through the filters on all of them at once: the same audio recorded several
+times over, a voice attributed to a channel nobody spoke on, and a Ch70 copy
+filed as <code>no_dsc_detected</code> when there was no DSC there to find.</p>
+
+<p>Clustered in Python in <code>_bleed_events()</code> rather than in SQL,
+because the grouping is sequential &mdash; whether a row begins a cluster
+depends on the row before it &mdash; and expressing that as a correlated
+subquery costs a scan per row. One ordered pass is linear.
+<code>BLEED_MAX_SPAN_S</code> (6&nbsp;s) stops a busy minute chaining opening
+to opening into a single event an hour long. The query runs against
+<code>history</code>, which is never pruned, so the series is retrospective
+over the whole archive and needed no new collection.</p>
+
+<p>Drawn on its own scale rather than against the message count: by count it
+is a small part of a busy hour and would be two pixels tall. The two figures
+in the stat row, <code>bleed / hour</code> and <code>bleed share</code>, carry
+the magnitude instead, and the share is the more useful because it is
+normalised &mdash; a quiet anchorage and a container port are directly
+comparable. Measured at the home berth, 4% and flat across the clock, which
+is continuous commercial port traffic rather than anything local.</p>
 
 <p>Hovering anywhere on the plot snaps a crosshair to the nearest bucket and
 shows its exact figures — temperature with its peak, message count, fan RPM,
@@ -2285,7 +2339,7 @@ alongside the programs so they travel with the rest of the software.</p>
 <table>
   <tr><th>File</th><th>Purpose</th></tr>
   <tr><td><code>test_dsp.py</code></td><td>DSP test suite. Run after any change to the signal path.</td></tr>
-  <tr><td><code>make_truth.py</code></td><td>Archive recordings off the tmpfs mount onto the card, and transcribe by ear for comparison.</td></tr>
+  <tr><td><code>make_truth.py</code></td><td>Copy recordings into the corpus directory before they age out, and transcribe by ear for comparison. It predates the move off tmpfs, when the copy was what saved them from the next reboot.</td></tr>
   <tr><td><code>bench_models.py</code></td><td>Compare speech models against that corpus.</td></tr>
   <tr><td><code>run_bench.py</code></td><td>Runs the whole benchmark suite unattended.</td></tr>
   <tr><td><code>analyse_bench.py</code></td><td>Re-cuts saved benchmark results without re-running.</td></tr>
@@ -2323,11 +2377,12 @@ alongside the programs so they travel with the rest of the software.</p>
           <code>WITHOUT ROWID</code> table at about 58&nbsp;bytes a row
           measured, so the full two weeks it keeps is roughly
           400&nbsp;MB. Swept at 336&nbsp;hours.
-          <strong>On tmpfs with the audio — see below.</strong> Feeds the
+          <strong>On the card with the audio — see below.</strong> Feeds the
           tracks on the <a href="#mappage">map</a> and the 96-hour view on the
           AIS page.</td></tr>
   <tr><td><code>~/watchkeeper/audio/</code></td>
-      <td>One WAV per message. <strong>On tmpfs — see below.</strong></td></tr>
+      <td>One WAV per message. <strong>On the card — see below.</strong>
+          Kept for <code>audio_hours</code>.</td></tr>
   <tr><td><code>~/wx_corpus/</code></td>
       <td>Archived recordings, and hand transcripts where any have been made. On the card, persistent.</td></tr>
   <tr><td><code>~/watchkeeper/briefs/</code></td>
@@ -2344,26 +2399,39 @@ alongside the programs so they travel with the rest of the software.</p>
 </table>
 
 <div class="warn-box">
-  <b>Recordings and tracks live in RAM</b>
-  <p>The audio directory is a tmpfs mount, so <strong>recordings and the AIS
-  track database do not survive a reboot</strong>. This is deliberate: audio is about 1.25&nbsp;MB per minute
-  against roughly 10&nbsp;KB for the database, so putting it in RAM removes
-  about 99% of the writes to the microSD card.</p>
-  <p>The database is on the card and persists. At startup the watchkeeper drops
-  any row whose WAV has gone, so the log never lists a message it cannot play —
-  a line reading <code>removed N row(s) whose audio is gone</code> after a
-  reboot is normal, not a fault.</p>
-  <p>Anything worth keeping must be copied to the card first:
-  <code>make_truth.py --archive</code> does that.</p>
+  <b>Recordings and tracks are on the card, since 1 December 2026</b>
+  <p>They used to be a tmpfs mount, in RAM, to spare the microSD card: audio
+  is about 1.25&nbsp;MB a minute against roughly 10&nbsp;KB for the database,
+  so moving it out of the filesystem removed about 99% of the writes.</p>
+  <p>The reasoning did not survive measurement. The card is a SanDisk MAX
+  Endurance, rated 30,000 hours of Full HD recording, which works out somewhere
+  between 80 and 135&nbsp;TB of writes; the box writes on the order of
+  10&nbsp;GB a day, so the card has the better part of a decade in it. Adding
+  the AIS track cost about 1.5% on top of that. Against that, RAM cost the
+  whole audio buffer and the whole track history at every reboot, and a
+  gigabyte and a half of an 8&nbsp;GB box permanently — which is what left no
+  headroom when the second-pass model loaded on 1&nbsp;December and took the
+  machine down.</p>
+  <p>Removing the mount needed no code change. The audio path comes from
+  <code>base_dir</code>; nothing in the program knew it was tmpfs beyond
+  <code>filesystem_of()</code> reporting it at startup. Commenting the fstab
+  line out and unmounting was the whole change.</p>
+  <p>A reboot now costs only the transmission being recorded at that instant.
+  Rows whose WAV is missing keep their transcript — see
+  <a href="#retention">5.13</a>.</p>
 </div>
 
-<p>The mount is configured in <code>/etc/fstab</code>:</p>
-<pre><code>tmpfs /home/pi/watchkeeper/audio tmpfs \
+<p>The mount used to be configured in <code>/etc/fstab</code>, and the line is
+still there, commented out, as a record of what it was:</p>
+<pre><code>#tmpfs /home/pi/watchkeeper/audio tmpfs \
       defaults,nofail,noatime,size=1536M,uid=1000,gid=1000,mode=0755 0 0</code></pre>
 
-<p><code>nofail</code> matters: without it a malformed line drops the machine
+<p><code>nofail</code> mattered: without it a malformed line drops the machine
 into emergency mode at boot rather than carrying on, which on a headless Pi
-means it never comes back.</p>
+means it never comes back. Note that <code>fstab_tmpfs_for()</code> parses the
+file properly rather than searching it as one string — a commented line is not
+a mount, and a startup warning that is always wrong teaches you to stop reading
+warnings.</p>
 
 <!-- ========================================================= -->
 <h2 id="config">5. Configuration</h2>
@@ -2384,7 +2452,7 @@ later &mdash; with one exception noted under <code>[web]</code> below.</p>
 <table>
   <tr><th>Key</th><th>Meaning</th></tr>
   <tr><td><code>base_dir</code></td><td>Sets the database and audio paths together.</td></tr>
-  <tr><td><code>audio_dir</code></td><td>Overrides just the audio path — this is what points it at tmpfs.</td></tr>
+  <tr><td><code>audio_dir</code></td><td>Overrides just the audio path. Unset on the boat; the recordings sit under <code>base_dir</code> on the card.</td></tr>
   <tr><td><code>db_path</code></td><td>Overrides just the database path.</td></tr>
 </table>
 
@@ -2476,10 +2544,16 @@ later &mdash; with one exception noted under <code>[web]</code> below.</p>
       after a repetition loop is detected. A single entry disables retries;
       <code>[0.0]</code> and <code>[]</code> on the boat. Second pass
       only.</td></tr>
+  <tr><td><code>audio_hours</code></td>
+      <td>How long a recording is kept, in hours. Program default and boat
+      value 336 &mdash; a fortnight, matching <code>TRACK_HOURS</code> in
+      <code>ais_ingest.py</code>. This is the rule; see
+      <a href="#retention">5.13</a>.</td></tr>
   <tr><td><code>max_messages</code></td>
-      <td>Rows kept in the live log, oldest deleted first. Program default 100;
-      <strong>2000 on the boat</strong>, which is what the tmpfs mount must be
-      sized against &mdash; see <a href="#retention">5.13</a>.</td></tr>
+      <td>Ceiling on rows in the live log, oldest deleted first by id. Program
+      default 100; <strong>40000 on the boat</strong>. Not the usual
+      constraint &mdash; <code>audio_hours</code> is &mdash; but it bounds a
+      storm day. See <a href="#retention">5.13</a>.</td></tr>
   <tr><td><code>max_record_gb</code></td>
       <td>Ceiling on raw I/Q written by <code>--record</code>. 8.0 on the boat.
       Does not affect ordinary operation.</td></tr>
@@ -2778,10 +2852,9 @@ out</em>, which is the honest state of affairs: the transcript is permanent,
 the WAV is not. Three things remove one:</p>
 
 <ul>
-  <li><b>Eviction</b> once the message falls past <code>max_messages</code>
-      &mdash; roughly a day at current traffic.</li>
-  <li><b>A reboot</b>, because the recordings are on tmpfs. Every WAV goes at
-      once, whatever its age.</li>
+  <li><b>Eviction</b> once the message is older than
+      <code>audio_hours</code> &mdash; a fortnight &mdash; or, far more
+      rarely, once it falls past the <code>max_messages</code> ceiling.</li>
   <li><b><code>refresh.sh</code></b>, which clears <code>messages</code> and
       the WAVs and deliberately leaves <code>history</code> alone.</li>
 </ul>
@@ -3151,6 +3224,31 @@ give, and the shape of the answer was the interesting part:</p>
       none of them are going anywhere.</li>
 </ul>
 
+<p>That split left a seam, found on 2&nbsp;December: a vessel who anchors
+part-way through a replay drops out of the movers because she has stopped,
+and is absent from the rest snapshot because that was taken before she did.
+She simply vanished off the chart mid-track. The fix is on the server and
+costs nothing &mdash; <code>fleet_at()</code> already pulls every fix in the
+&plusmn;<code>FLEET_HALF_S</code> window and only then splits the two, so the
+evidence that she was under way earlier is in rows it already has. A vessel
+stopped at the instant but moving somewhere in the window is answered for on
+the moving path and flagged <code>rested</code>; the page draws her with the
+at-rest mark instead of an arrow pointing nowhere.</p>
+
+<p>Doing it server-side rather than carrying the last fix forward in the page
+is what makes it honest. A vessel at anchor keeps reporting &mdash; a Class A
+at rest sends every three minutes &mdash; so the server genuinely knows she is
+there and stopped. One that leaves coverage stops reporting altogether, has no
+fix near the instant, and still disappears, which is the truthful answer for
+her. A client-side carry-forward could not tell those apart and would freeze a
+departed vessel on the chart as though she were anchored.</p>
+
+<p>It holds only while she has a moving fix inside the window. A replay that
+sits on her for more than <code>FLEET_HALF_S</code> after she anchors drops
+her back to the rest snapshot, which is still not re-fetched mid-run, and she
+goes again. Fixing that properly means refreshing the snapshot during
+playback, which is the cost the split was avoiding.</p>
+
 <p>Hence <code>want=moving|rest|all</code> and an optional <code>bbox</code>
 on the endpoint. Measured against a synthetic anchorage of 1160 resting
 targets: the unbounded answer is 123&nbsp;KB, a 1&nbsp;km box 17.9&nbsp;KB,
@@ -3369,6 +3467,63 @@ About nine in ten bursts here are radio tests.</p>
 one, so the Rescue&nbsp;21 sector numbers are built into the page.
 <code>003669999</code> reaches all USCG stations and is the automated test
 responder; a Test Call addressed there is answered by machine.</p>
+
+<h3 id="logwindow">The window, and what a poll costs</h3>
+
+<p><code>/api/messages</code> takes <code>hours</code> and <code>limit</code>.
+The window is served here rather than filtered in the page because retention
+is a fortnight: shipping all of it so the browser can hide most of it is the
+wrong way round over a phone link at sea. Quality and length stay client-side,
+where dragging a slider should not cost a round trip.</p>
+
+<p>A window means the window: every message in the chosen span is sent, with
+no row cap doing arithmetic behind the label. What bounds the answer is the
+longest span offered instead &mdash; <code>LOG_SPANS</code> is
+<code>(1, 6, 12, 24, 36, 48)</code> hours and <code>LOG_DEFAULT_H</code> is 12.
+Measured 2&nbsp;December: 479&nbsp;bytes a message over the wire and about
+2300 messages in a busy day, so a day is roughly 1.1&nbsp;MB and two days
+2.2&nbsp;MB. A fortnight would be 15&nbsp;MB, which is not something to send a
+phone at sea, so the log stops at 48&nbsp;hours and the deeper history is
+reached through <a href="#searchpage">Search</a> and
+<a href="#exportpage">Export</a>. The map keeps the full fortnight because it
+sends positions rather than transcripts.</p>
+
+<p><code>LOG_POLL</code> (60) is what a poll asks for; <code>LOG_PAGE</code>
+and <code>LOG_MAX</code> (20000 each) are a backstop far above any real
+48&nbsp;hours rather than a working limit. <code>message_count()</code> returns
+the true size of the window on a full load only, so the header can read
+<code>4600 of 7000</code> if a cap ever did bind instead of reporting the cap
+as a count &mdash; which is what it did when the page size was 1500 and a
+24-hour window held 2000 messages.</p>
+
+<div class="warn-box">
+  <b>What this replaced</b>
+  <p>The endpoint used to answer with <code>limit=MAX_MESSAGES</code> &mdash;
+  the whole ring, every poll, three seconds apart &mdash; and the page diffed
+  the result to find what was new. At a 3000-row ring on a tmpfs that was
+  merely wasteful. Raising <code>max_messages</code> to 40000 for the
+  age-based retention would have made it a fortnight of traffic down a phone
+  link, arriving gradually as the table filled, which is the worst way for a
+  regression to show up.</p>
+  <p>Sixty is chosen to cover every row that can still change: a transcription
+  finishing, a correction landing. Older rows are settled, so re-sending them
+  was the bulk of the bill. One consequence: a correction made on another
+  device does not reach an open page until it reloads or the window
+  changes.</p>
+</div>
+
+<p><code>foldMessages()</code> merges a poll answer into what the page holds,
+keyed by id, overwriting where a row changed and keeping the older rows
+beneath, then trims to <code>LOG_PAGE</code> so a session left open for a week
+does not grow without end. A full answer replaces outright.</p>
+
+<p><code>WINDOW_JS</code> holds the step list and <code>winLabel()</code>,
+spliced into both the log and the map templates at a <code>{{WINDOWS}}</code>
+marker once at import. The two pages want different spans &mdash; the map
+reaches a fortnight because positions are cheap, the log stops at two days
+because transcripts are not &mdash; but they share the labelling, so
+<em>36 hours</em> is worded the same way in both and neither page grows its own
+copy of the formatting rules.</p>
 
 <h3>The settings panel</h3>
 <p>Collapsed by default, state remembered per browser.</p>
@@ -4463,7 +4618,7 @@ anything outside the audio directory.</p>
 <pre><code>vcgencmd measure_temp                     # SoC temperature
 vcgencmd get_throttled                    # 0x0 is clean
 cat /sys/devices/platform/cooling_fan/hwmon/*/fan1_input   # fan RPM
-df -h ~/watchkeeper/audio                 # should say tmpfs
+df -h ~/watchkeeper/audio                 # the card; was tmpfs before 1 Dec
 free -h
 pgrep -a rtl_sdr                          # who holds the dongle</code></pre>
 
@@ -4703,10 +4858,11 @@ sudo systemctl start watchkeeper@pi</code></pre>
 <li><b>No <code>--log</code> file.</b> Output goes to the journal, which rotates
     itself. A <code>--log</code> file does not, and grows without limit on the
     SD card. Use <code>journalctl</code> instead of <code>tail ~/run.log</code>.</li>
-<li><b><code>RequiresMountsFor</code></b> on the audio directory. Without it the
-    watchkeeper can start before the tmpfs mount and write underneath the mount
-    point; the files then vanish from view when the mount appears, and the
-    database references recordings that cannot be found.</li>
+<li><b><code>RequiresMountsFor</code></b> on the audio directory. It mattered
+    when that was a tmpfs: the watchkeeper could start before the mount and
+    write underneath the mount point, the files then vanishing from view when
+    the mount appeared. Harmless now that the directory is plain card, and
+    worth leaving for anyone who puts the mount back.</li>
 <li><b>Thread limits.</b> <code>OMP_NUM_THREADS</code> and
     <code>OPENBLAS_NUM_THREADS</code> stop the maths libraries spawning a thread
     per core on top of the <code>cpu_threads</code> the transcriber already
@@ -4858,8 +5014,10 @@ noticed, because nothing in the message mentions storage.</p>
 <pre><code>df -h ~/watchkeeper/audio
 journalctl -u watchkeeper@$USER --since "24 hours ago" | grep -c "session crashed"</code></pre>
 
-<p>The immediate fix resizes the mount in place, with no restart and nothing
-lost:</p>
+<p>This was a tmpfs problem and the recordings are on the card now, where the
+budget is 42&nbsp;GB rather than 1.5. The section is kept because the failure
+mode is instructive and because the mount can be put back. If it is, the
+immediate fix resizes it in place, with no restart and nothing lost:</p>
 <pre><code>sudo mount -o remount,size=1G ~/watchkeeper/audio</code></pre>
 <p>Then make it survive a reboot by editing the <code>size=</code> field of the
 tmpfs line in <code>/etc/fstab</code> &mdash; keeping <code>nofail</code>,
@@ -4874,9 +5032,17 @@ catch neither: soundfile raises <code>LibsndfileError</code>, which derives
 from <code>RuntimeError</code>.</p>
 
 <h3>After a reboot</h3>
-<p><code>removed N row(s) whose audio is gone</code> is expected — recordings
-are in RAM. If <code>findmnt -n -o FSTYPE ~/watchkeeper/audio</code> does not
-say <code>tmpfs</code>, the mount failed and writes are going to the card.</p>
+<p>Nothing should be lost but the transmission that was being recorded at the
+instant it went down. The startup line to look for is</p>
+<pre><code>audio: /home/pi/watchkeeper/audio (ext4) -- recordings are on persistent storage</code></pre>
+<p>If it says <code>(tmpfs)</code> instead, the mount has come back — check
+<code>/etc/fstab</code>, where the line should still be commented out — and
+the next reboot will cost you the audio buffer and the AIS track again.</p>
+<p><code>N row(s) kept, their audio marked gone</code> is normal after a
+genuine loss of the recordings and is not a fault: the rows and their
+transcripts survive, only the audio has gone. Before 1&nbsp;December this read
+<code>removed N row(s) whose audio is gone</code>, and it meant what it
+said.</p>
 <p>If the services did not come back, <code>systemctl is-enabled
 watchkeeper@pi</code> should say <code>enabled</code>. A unit that starts
 by hand but not at boot is nearly always the audio mount: the service waits for
@@ -4908,15 +5074,17 @@ limits.</p>
 There is no archive and no backup: a passage you did not look at within a
 fortnight cannot be recovered.</p>
 
-<p><strong>It lives in RAM and does not survive a reboot.</strong> The table is
-on the same tmpfs as the audio ring, to spare the memory card roughly 20,000
-writes an hour &mdash; the rate measured here. The other side of that bargain
-is RAM: at two weeks and the observed rate the table settles near 400&nbsp;MB
-of memory, so shortening <code>TRACK_HOURS</code> is the lever if the box ever
-needs it back, and <code>MAP_MAX_HOURS</code> in <code>webui.py</code> has to
-come down with it. Power loss or a restart empties it, exactly as it does the
-recordings. The written log and the vessel registry are on the card and
-survive; the track does not.</p>
+<p><strong>It is on the card and survives a reboot, since 1&nbsp;December
+2026.</strong> The table used to sit on the same tmpfs as the audio ring, to
+spare the memory card roughly 20,000 writes an hour &mdash; the rate measured
+here. The other side of that bargain was that power loss emptied it, so the
+fourteen days it is configured to keep were never actually reached: the real
+retention was the time since the last reboot. Measured at 33&nbsp;bytes a fix
+and about 21,000 fixes an hour, a full fortnight is a few hundred megabytes on
+the card and roughly 1.5% more writes, against a card with the better part of
+a decade of endurance left. <code>TRACK_HOURS</code> is still the lever, and
+<code>MAP_MAX_HOURS</code> in <code>webui.py</code> still has to come down with
+it.</p>
 
 <p><strong>It is what we received, not where she went.</strong> The feed is a
 shore relay, so the track stops at the edge of <em>its</em> coverage, not at
@@ -5068,11 +5236,21 @@ file a page fault in a DSP thread is a stall measured in milliseconds, which
 is one plausible source of the occasional <code>DSP behind real time</code>
 warning. The levers, if the memory is ever wanted back: quantise the
 second-pass model, which is the 1.69&nbsp;GB step;
-<code>MALLOC_ARENA_MAX</code> in the unit file, which with this many threads
-can be worth a few hundred megabytes; and the AIS track's 400&nbsp;MB of
-tmpfs, which is <code>TRACK_HOURS</code>. The nightly restart is not hiding
-a leak &mdash; it buys a few hours below the plateau before the models load
-again.</p>
+<code>MALLOC_ARENA_MAX</code> in the unit file, already set to 2; and the AIS
+track, which left RAM on 1&nbsp;December along with the audio.</p>
+
+<p>Revised 2&nbsp;December. The 1.69&nbsp;GB step was not a plateau and not
+quite a leak: <code>release_idle()</code> dropped the Python reference and
+called <code>gc.collect()</code>, but glibc kept the freed arenas and the
+resident size did not fall. Measured across a night, a release returned
+between 100&nbsp;MB and 1&nbsp;GB of the roughly 2&nbsp;GB the model had taken
+and stranded the rest, which is what walked the process from 2.8&nbsp;GB to
+the 5.5&nbsp;GB that was OOM-killed on 1&nbsp;December. A
+<code>malloc_trim(0)</code> after the collect returns it: the first release
+after the change gave back 1.55&nbsp;GB and the process settled at
+3.15&nbsp;GB against a 2.9&nbsp;GB baseline. The nightly restart may now have
+outlived its purpose; its own guards make it a no-op when nothing is
+wrong.</p>
 
 <h3>Two dongles</h3>
 <p>Channels more than about 800&nbsp;kHz apart cannot share a capture. Watching
@@ -5080,7 +5258,7 @@ again.</p>
 receiver.</p>
 
 <footer>
-  <p>Radio Log &middot; technical manual &middot; revised 21 November 2026.</p>
+  <p>Radio Log &middot; technical manual &middot; revised 2 December 2026.</p>
   <p><a class="toplink" href="/docs">&larr; User's manual</a>
      &nbsp;&middot;&nbsp;
      <a class="toplink" href="/">&larr; back to the log</a></p>

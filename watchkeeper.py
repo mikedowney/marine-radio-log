@@ -1077,7 +1077,18 @@ HALLUCINATION_BLOCKLIST = {
 }
 
 # --- Retention ---
-MAX_MESSAGES = 100               # rows kept; WAVs deleted with their row
+# How long a recording is kept. Matches TRACK_HOURS in ais_ingest.py so the
+# audio and the AIS track for the same afternoon fall off together, which is
+# the only sensible answer when you are scrubbing one against the other.
+AUDIO_HOURS = 336                # 14 days
+MAX_MESSAGES = 100               # ceiling on rows, whatever the clock says
+# Never aged out, however old they look. This box has no battery-backed
+# clock: it boots with whatever the last shutdown left behind and NTP steps
+# it once the network is up, so a row written in that window can carry a
+# started_at that is wildly wrong. Row id is insertion order and cannot
+# jump, so the newest few hundred are safe from the age rule no matter what
+# the clock says about them.
+PRUNE_FLOOR = 500
 
 # Raw I/Q is 4.1 MB/s at 2.048 MSPS, so about 15 GB per hour. The cap stops a
 # forgotten recording from filling the card.
@@ -1757,6 +1768,7 @@ RADIO_OVERRIDES = {
     "ppm": "SDR_PPM",
     "device_index": "SDR_DEVICE_INDEX",
     "max_messages": "MAX_MESSAGES",
+    "audio_hours": "AUDIO_HOURS",
     "max_record_gb": "MAX_RECORD_GB",
     "target_rms": "TARGET_RMS",
     "max_norm_gain_db": "MAX_NORM_GAIN_DB",
@@ -2324,6 +2336,43 @@ def load_average():
             return float(f.read().split()[0])
     except (OSError, ValueError, IndexError):
         return None
+
+
+def fstab_tmpfs_for(path: str) -> bool:
+    """Is there a LIVE fstab entry mounting tmpfs at exactly this path?
+
+    Partner to filesystem_of(). Together they catch the case worth warning
+    about: an fstab that promises a tmpfs, and a mount that never came up,
+    so the recordings are quietly going to the card.
+
+    This used to be a substring search over the whole file -- "tmpfs" found
+    anywhere and the path found anywhere. A commented-out entry matched just
+    as well as a live one, so an operator who deliberately moved the
+    recordings to durable storage by commenting the line out was warned
+    about it on every single start. A warning that is always wrong is worse
+    than no warning: it teaches you to stop reading them.
+
+    So: comments stripped, blank lines skipped, and the type checked in its
+    own column rather than anywhere on the line. A trailing slash on the
+    mountpoint is the same mountpoint.
+    """
+    want = os.path.normpath(os.path.expanduser(path))
+    try:
+        with open("/etc/fstab") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                parts = line.split()
+                # device, mountpoint, type -- anything shorter is not an entry.
+                if len(parts) < 3:
+                    continue
+                if parts[2] == "tmpfs" and os.path.normpath(parts[1]) == want:
+                    return True
+    except OSError:
+        # No fstab, or unreadable. Nothing to warn about either way.
+        pass
+    return False
 
 
 def filesystem_of(path: str) -> str:
@@ -3642,47 +3691,97 @@ class Store:
     # here, and the id is the only clock that never disagrees with itself.
 
     def reconcile(self):
-        """Drop rows whose recording has gone.
+        """Mark rows whose recording has gone. Keep the row.
 
-        Required whenever the audio lives on tmpfs: after a reboot the database
-        survives and the WAVs do not, so without this the log would list
-        messages that cannot be played. Also catches a file deleted by hand.
+        The audio lives on tmpfs, so a reboot takes every WAV and leaves the
+        database behind. This used to DELETE those rows, reasoning that the
+        log should not offer a play control that cannot work.
+
+        That traded the wrong thing away. The transcript is what the log is
+        read for; the recording matters for the few messages worth hearing in
+        the speaker's own voice. Deleting the row to avoid a dead button cost
+        the operator every message on the box each time it restarted -- three
+        thousand of them, while `history` sat alongside holding the text of
+        all of them. A row with no audio is worth keeping and saying so.
+
+        `audio_path` is NOT NULL, so the marker is the empty string. Every
+        reader already treats that as absent: prune() and pending_jobs() both
+        guard with `if path`, and the interface sends audio_available=False.
+
+        Rows already marked are skipped, so a second pass reports nothing and
+        the count stays honest about what changed.
         """
-        c = self._conn()
-        rows = c.execute("SELECT id, audio_path FROM messages").fetchall()
-        missing = [(r[0],) for r in rows
-                   if not r[1] or not os.path.exists(r[1])]
-        if missing:
-            with c:
-                c.executemany("DELETE FROM messages WHERE id=?", missing)
-            log.info("removed %d row(s) whose audio is gone (expected after a "
-                     "reboot if the recordings are on tmpfs)", len(missing))
-        return len(missing)
-
-    def prune(self, keep: int = None):
-        """Keep the newest `keep` rows by id and delete the rest.
-
-        Oldest-first, always, with no consideration of status or transcription
-        outcome. A message that has been shown to the operator stays in the log
-        until it is genuinely the oldest thing there.
-        """
-        keep = MAX_MESSAGES if keep is None else keep
         c = self._conn()
         rows = c.execute(
-            "SELECT id, audio_path FROM messages "
-            "ORDER BY id DESC LIMIT -1 OFFSET ?",
-            (max(int(keep), 1),),
-        ).fetchall()
-        for row_id, path in rows:
+            "SELECT id, audio_path FROM messages"
+            " WHERE audio_path IS NOT NULL AND audio_path <> ''").fetchall()
+        gone = [(r[0],) for r in rows if not os.path.exists(r[1])]
+        if gone:
+            with c:
+                c.executemany("UPDATE messages SET audio_path='' WHERE id=?",
+                              gone)
+            log.info("%d row(s) kept, their audio marked gone (expected after "
+                     "a reboot if the recordings are on tmpfs)", len(gone))
+        return len(gone)
+
+    def prune(self, keep: int = None, hours: float = None,
+              floor: int = None):
+        """Drop recordings past their keep-time, and cap the row count.
+
+        Age is the rule: `hours` matches TRACK_HOURS in ais_ingest.py, so a
+        recording and the AIS track it belongs beside expire together. The
+        transcript is not lost with it -- `history` keeps that for good.
+
+        `keep` remains as a ceiling. It is what stops a storm day, or a
+        stuck squelch, from filling the card between one prune and the
+        next; in ordinary weather it never binds.
+
+        Oldest-first by id, always, with no consideration of status or
+        transcription outcome. A message that has been shown to the
+        operator stays in the log until it is genuinely the oldest thing
+        there.
+
+        The clock is not trusted for this. See PRUNE_FLOOR: the newest
+        `floor` rows by id are exempt from the age rule, so a stepped
+        clock can cost you old-looking rows but never the watch you are
+        standing. The count ceiling still applies to them, by id, which
+        is immune to the same problem.
+        """
+        keep = MAX_MESSAGES if keep is None else keep
+        hours = AUDIO_HOURS if hours is None else hours
+        floor = PRUNE_FLOOR if floor is None else floor
+        c = self._conn()
+
+        # Dict rather than a list: a row can qualify under both rules and
+        # must only be deleted, and its file unlinked, once.
+        doomed = {}
+        for row_id, path in c.execute(
+                "SELECT id, audio_path FROM messages"
+                " ORDER BY id DESC LIMIT -1 OFFSET ?",
+                (max(int(keep), 1),)):
+            doomed[row_id] = path
+        if hours and float(hours) > 0:
+            cutoff = (datetime.now(timezone.utc)
+                      - timedelta(hours=float(hours))).isoformat()
+            for row_id, path in c.execute(
+                    "SELECT id, audio_path FROM messages"
+                    " WHERE started_at < ?"
+                    "   AND id NOT IN (SELECT id FROM messages"
+                    "                   ORDER BY id DESC LIMIT ?)",
+                    (cutoff, max(int(floor), 0))):
+                doomed[row_id] = path
+
+        for row_id, path in doomed.items():
             try:
                 if path and os.path.exists(path):
                     os.remove(path)
             except OSError as e:
                 log.warning("could not remove %s: %s", path, e)
-        if rows:
+        if doomed:
             with c:
                 c.executemany("DELETE FROM messages WHERE id=?",
-                              [(r[0],) for r in rows])
+                              [(i,) for i in doomed])
+        return len(doomed)
 
 
 # ============================== Transcription ==============================
@@ -4221,8 +4320,7 @@ class Watchkeeper:
                 if fs == "tmpfs" else
                 "recordings are on persistent storage")
         log.info("audio: %s (%s) -- %s", AUDIO_DIR, fs, note)
-        if fs != "tmpfs" and "tmpfs" in open("/etc/fstab").read() \
-                and AUDIO_DIR in open("/etc/fstab").read():
+        if fs != "tmpfs" and fstab_tmpfs_for(AUDIO_DIR):
             log.warning("fstab lists a tmpfs mount for %s but it is not "
                         "mounted; writes are going to the card instead",
                         AUDIO_DIR)

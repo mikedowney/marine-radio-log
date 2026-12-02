@@ -38,7 +38,7 @@ import zipfile
 
 import numpy as np
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1490,17 +1490,52 @@ class Data:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def messages(self, limit=100):
+    def message_count(self, hours=None):
+        """How many messages the window actually holds.
+
+        Only asked for on a full load, never on a poll: it exists so the
+        page can say "5000 of 16213" when the page size clips the window,
+        rather than reporting the cap as though it were the total. Same
+        condition as messages(), so the same index serves it.
+        """
+        where, args = "", []
+        if hours is not None and float(hours) > 0:
+            where = " WHERE started_at >= ?"
+            args.append((datetime.now(timezone.utc)
+                         - timedelta(hours=float(hours))).isoformat())
+        with self._conn() as c:
+            return c.execute(
+                "SELECT COUNT(*) FROM messages" + where, args).fetchone()[0]
+
+    def messages(self, limit=100, hours=None):
+        """The newest `limit` messages, optionally only the last `hours`.
+
+        The window is served here rather than filtered in the page because
+        the retention is a fortnight: shipping all of it so the browser can
+        hide most of it is the wrong way round over a phone link at sea.
+        Quality and duration stay client-side, where dragging a slider
+        should not cost a round trip.
+
+        `hours` is measured against started_at, which has an index. None
+        means no floor, for the export and search paths that want the lot.
+        """
+        where, args = "", []
+        if hours is not None and float(hours) > 0:
+            where = " WHERE m.started_at >= ?"
+            args.append((datetime.now(timezone.utc)
+                         - timedelta(hours=float(hours))).isoformat())
+        args.append(limit)
         with self._conn() as c:
             rows = c.execute(
                 "SELECT m.id, m.channel, m.freq_hz, m.started_at,"
                 " m.duration_s, m.snr_db, m.quality, m.transcript, m.status,"
-                " m.reject_reason, m.positions_json,"
+                " m.reject_reason, m.positions_json, m.audio_path,"
                 + CORR_COLS +
                 " m.id AS _id"
                 "  FROM messages m"
-                + CORR_JOIN.format(t="m") +
-                " ORDER BY m.started_at DESC LIMIT ?", (limit,)).fetchall()
+                + CORR_JOIN.format(t="m")
+                + where +
+                " ORDER BY m.started_at DESC LIMIT ?", args).fetchall()
         out = []
         for r in rows:
             try:
@@ -1536,6 +1571,11 @@ class Data:
                 # Preferring the stored one is what puts the second
                 # pass's coordinate on the map.
                 "pos": stored_positions(r),
+                # False once the WAV has gone -- after a reboot, since the
+                # recordings are in RAM, or when the ring pruned the file.
+                # The row stays and the transcript with it; only the play
+                # and download controls come off.
+                "audio": bool(r["audio_path"]),
             })
         # Vessel tags live in ais.db, written by the AIS service. Looked
         # up once per request and merged here rather than joined in SQL,
@@ -1892,6 +1932,51 @@ class Data:
                 "truncated": total > len(out), "order": direction.lower(),
                 "messages": out}
 
+    # One transmitter close enough and strong enough to push through the
+    # channel filters opens every squelch at once: the same audio is
+    # recorded several times over, a voice lands on channels nobody spoke
+    # on, and the Ch70 copy is filed as a DSC failure when there was never
+    # any DSC to find. A real transmission opens one squelch, so two or
+    # more different channels inside this window is splatter.
+    BLEED_WINDOW_S = 1.5
+    # Without a ceiling, a busy minute chains opening to opening into a
+    # single cluster an hour long. A splatter event lasts as long as the
+    # transmission that caused it.
+    BLEED_MAX_SPAN_S = 6.0
+
+    def _bleed_events(self, c, t_from, t_to):
+        """Multi-channel openings in the range -> [(epoch, n_channels)].
+
+        Clustered here rather than in SQL because the grouping is
+        sequential: whether a row begins a cluster depends on the row
+        before it, and expressing that as a correlated subquery costs a
+        scan per row. One ordered pass is linear.
+
+        The range is widened by the window so a cluster straddling either
+        edge is still seen whole; the caller drops events outside.
+        """
+        rows = c.execute(
+            "SELECT CAST(strftime('%s', started_at) AS INTEGER) AS ts,"
+            "       channel"
+            "  FROM history"
+            " WHERE CAST(strftime('%s', started_at) AS INTEGER)"
+            "       BETWEEN ? AND ?"
+            " ORDER BY ts", (t_from - self.BLEED_WINDOW_S,
+                             t_to + self.BLEED_WINDOW_S)).fetchall()
+        out, start, last, chans = [], None, None, set()
+        for r in rows:
+            ts, ch = r[0], r[1]
+            if (start is None or ts - last > self.BLEED_WINDOW_S
+                    or ts - start > self.BLEED_MAX_SPAN_S):
+                if start is not None and len(chans) >= 2:
+                    out.append((start, len(chans)))
+                start, chans = ts, set()
+            chans.add(ch)
+            last = ts
+        if start is not None and len(chans) >= 2:
+            out.append((start, len(chans)))
+        return out
+
     def thermal(self, t_from, t_to, buckets=240):
         """Bucketed temperature series with the message count in each bucket.
 
@@ -1922,7 +2007,7 @@ class Data:
                           "fan": round(fan) if fan is not None else None,
                           "load": round(load1, 2) if load1 is not None else None,
                           "q": round(queued, 1) if queued is not None else None,
-                          "n": n, "msgs": 0, "held": 0.0}
+                          "n": n, "msgs": 0, "held": 0.0, "bleed": 0}
             for b, n, held in c.execute(
                     "SELECT CAST((CAST(strftime('%s', started_at) AS INTEGER)"
                     "             - ?) / ? AS INTEGER) AS b,"
@@ -1935,9 +2020,18 @@ class Data:
                 slot = out.setdefault(b, {
                     "t": t_from + (b + 0.5) * width, "c": None, "cmax": None,
                     "fan": None, "load": None, "q": None, "n": 0,
-                    "msgs": 0, "held": 0.0})
+                    "msgs": 0, "held": 0.0, "bleed": 0})
                 slot["msgs"] = n
                 slot["held"] = round(held or 0.0, 1)
+            for ts, _chans in self._bleed_events(c, t_from, t_to):
+                if not (t_from <= ts <= t_to):
+                    continue
+                b = int((ts - t_from) / width)
+                slot = out.setdefault(b, {
+                    "t": t_from + (b + 0.5) * width, "c": None, "cmax": None,
+                    "fan": None, "load": None, "q": None, "n": 0,
+                    "msgs": 0, "held": 0.0, "bleed": 0})
+                slot["bleed"] = slot.get("bleed", 0) + 1
         return {"from": t_from, "to": t_to, "bucket_s": round(width),
                 "points": [out[k] for k in sorted(out)]}
 
@@ -2841,6 +2935,30 @@ def health():
     return data
 
 
+# The window a page looks through, shared by the log and the map so the
+# two cannot drift. They did: the map went out to a fortnight when the
+# recorder started keeping one, and the log was written later with six
+# hand-picked spans that did not match it. Spliced into both templates
+# at the {{WINDOWS}} marker, once at import.
+WINDOW_JS = r"""
+const WINDOWS = (() => {
+  // 12-hour steps all the way to the two weeks the recorder now keeps.
+  // The two short ones stay: an hour is what you reach for when
+  // something just happened.
+  const w = [1, 6];
+  for (let h = 12; h <= 336; h += 12) { w.push(h); }
+  return w;
+})();
+// Hours stop being readable somewhere past a couple of days, and a
+// 12-hour step lands on half days, so 60 reads as 2.5 days.
+function winLabel(h) {
+  if (h <= 48) { return h + ' hour' + (h === 1 ? '' : 's'); }
+  const d = h / 24;
+  return (Number.isInteger(d) ? d : d.toFixed(1)) + ' days';
+}
+"""
+
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -3132,6 +3250,14 @@ PAGE = r"""<!DOCTYPE html>
   .dl:hover, .dl:focus-visible { color: var(--text); background: var(--panel-2); }
   .dl:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
   .dl svg { width: 15px; height: 15px; display: block; }
+  /* Same box as .dl, so a row without a recording does not reflow the
+     column. Dimmed and inert: it reports a state, it is not a control. */
+  .nodl {
+    align-self: center; flex: none; display: grid; place-content: center;
+    width: 38px; height: 38px; margin: -8px -8px -8px 0;
+    color: var(--dimmer); opacity: .5; cursor: default;
+  }
+  .nodl svg { width: 15px; height: 15px; display: block; }
 
   .empty { padding: 64px 24px; text-align: center; color: var(--dim); }
   /* Was a footer under the message list. At 2000 retained messages that is
@@ -3154,6 +3280,12 @@ PAGE = r"""<!DOCTYPE html>
      cluster inside two rows at 360px, the narrowest width worth
      supporting. The desktop row is left exactly as it was. */
   @media (max-width: 560px) {
+    /* The coordinate converter is a desktop tool: typing a position
+       read off the radio into a phone, one-handed, on a moving boat,
+       is not something anyone does -- and it was costing four rows of
+       a screen whose whole job is showing traffic. The same converter
+       is still there on a larger screen. */
+    .posbox { display:none; }
     .links #toTop { margin-left:0; }
     .links a, .links button { padding:5px 9px; }
     /* Download mode reveals a second button and would spill to a third
@@ -3234,6 +3366,21 @@ PAGE = r"""<!DOCTYPE html>
     .row { transition: background .12s ease; }
   }
 
+  /* A select rather than a row of buttons: six windows is too many
+     chips for a phone, where they wrapped onto a second and third line
+     and pushed the traffic off the screen. Styled as a toggle so it
+     sits in the same row as the others instead of looking bolted on. */
+  .toggle.win {
+    -webkit-appearance:none; appearance:none; padding-right:26px;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--dim) 50%),
+      linear-gradient(135deg, var(--dim) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 12px, calc(100% - 9px) 12px;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+  }
+  .toggle.win:focus { outline:1px solid var(--rule); }
+
   .posbox { margin-top:8px; padding-top:8px; border-top:1px solid var(--rule); }
   .posrow { display:flex; gap:8px; align-items:center; }
   .posrow input {
@@ -3295,6 +3442,8 @@ PAGE = r"""<!DOCTYPE html>
         <button class="toggle" id="hideEmpty" aria-pressed="false">Show All</button>
         <button class="toggle" id="taggedOnly" aria-pressed="false">All Messages</button>
         <button class="toggle" id="autoplay" aria-pressed="false">AutoPlay Off</button>
+        <select class="toggle win" id="winSel"
+                aria-label="How far back to show messages"></select>
       </div>
       <div class="legend" id="legend"></div>
       <div class="posbox">
@@ -3356,6 +3505,30 @@ const DEFAULT_MUTED = ["Ch68 Recreation", "Ch09 Calling",
                        "Ch69 Recreation", "Ch12 Port Ops"];
 let muted = new Set(DEFAULT_MUTED);   // channels switched off from the legend
 let seenIds = null;               // ids known at the last poll
+
+/* ---- the window -----------------------------------------------------
+   How far back the log is willing to look, in hours. The server does
+   this one, because retention is a fortnight and shipping all of it so
+   the browser can hide most of it is the wrong way round over a phone
+   link. Quality and length stay in the page, where dragging a slider
+   should not cost a round trip.
+
+   The window and the amount fetched are separate on purpose: picking
+   Everything kept does not download a fortnight, it moves the floor and
+   still asks for one page.
+
+   A poll asks only for the newest few. Older rows cannot change -- a
+   transcription finishes within seconds and a correction is made here --
+   so re-sending the whole list every few seconds, which is what this
+   page did until the ring moved to disk and grew, was almost all waste. */
+let winH = {{LOGDEFH}};
+// What the window actually holds, from the last full load. null until
+// one has happened. Only differs from msgs.length when the page size
+// clipped the window, and that is exactly when it is worth saying.
+let winTotal = null;
+const WIN_FULL = 20000;           // a whole window, however many that is
+const WIN_POLL = 60;              // every few seconds after that
+{{WINDOWS}}
 let playQueue = [];
 
 // Settings survive a reload: phone browsers discard and restore background
@@ -3666,7 +3839,12 @@ function drawStats() {
   if (!lastOk) return;
   const since = (Date.now() / 1000) - lastOk;
   if (since > 20) { statsEl.textContent = `No update for ${ago(since)}`; return; }
-  const parts = [`${msgs.length} total`];
+  // "1623 total" when the window fits, "5000 of 16213" when it does not.
+  // The cap used to be reported as the total, which read as a count and
+  // was not one.
+  const parts = [(winTotal !== null && winTotal > msgs.length)
+                 ? `${msgs.length} of ${winTotal}`
+                 : `${msgs.length} total`];
   const transcribing = msgs.filter(m => m.status === 'pending').length;
   const empty = msgs.filter(noSpeech).length;
   const filtered = msgs.length - shown.length;
@@ -3747,7 +3925,9 @@ function render() {
             vesselBadges(m)}</div>
             ${bodyCell(m, b)}</div>
        <div class="acts">${pin(m)}${dlCell(m)}</div>`;
-    el.addEventListener('click', () => play(m.id));
+    // A row with no recording is still worth reading, it just cannot
+    // be played. Clicking it does nothing rather than erroring.
+    el.addEventListener('click', () => { if (m.audio !== false) play(m.id); });
     // The row plays; the button downloads. Without this the tap would do both.
     // Guarded because in select mode the cell holds a checkbox instead.
     const dlEl = el.querySelector('.dl');
@@ -3992,9 +4172,30 @@ function queueNew(fresh) {
   if (playing === null) next();
 }
 
-async function poll() {
+/* Fold an answer into what the page already holds.
+
+   A full answer replaces the list: it is the window, entire. A poll
+   answer is only the newest rows, so it is merged by id -- overwriting
+   where a row has changed, which is how "transcribing" becomes the text
+   -- and the older rows the page already has are kept beneath it.
+
+   Trimmed to the same page size afterwards, so a session left open for
+   a week does not grow without end. */
+function foldMessages(incoming, full) {
+  if (full) { return incoming; }
+  const byId = new Map();
+  for (const m of incoming) { byId.set(m.id, m); }
+  for (const m of msgs) { if (!byId.has(m.id)) { byId.set(m.id, m); } }
+  return [...byId.values()]
+    .sort((a, b) => b.started - a.started)
+    .slice(0, WIN_FULL);
+}
+
+async function poll(full) {
   try {
-    const r = await fetch('/api/messages', { cache: 'no-store' });
+    const url = '/api/messages?hours=' + winH
+              + '&limit=' + (full ? WIN_FULL : WIN_POLL);
+    const r = await fetch(url, { cache: 'no-store' });
     const d = await r.json();
     skew = d.now - Date.now() / 1000;
     lastOk = Date.now() / 1000;
@@ -4011,12 +4212,15 @@ async function poll() {
       fresh = d.messages.filter(m => !seenIds.has(m.id)).reverse();
       for (const m of d.messages) seenIds.add(m.id);
     }
-    const changed = channels.length !== Object.keys(colors).length ||
-      d.messages.length !== msgs.length ||
-      d.messages.some((m, i) => !msgs[i] || m.id !== msgs[i].id ||
-                                m.status !== msgs[i].status ||
-                                m.text !== msgs[i].text);
-    msgs = d.messages;
+    if (d.window_total !== undefined) { winTotal = d.window_total; }
+    const next = foldMessages(d.messages, full);
+    const changed = full ||
+      channels.length !== Object.keys(colors).length ||
+      next.length !== msgs.length ||
+      next.some((m, i) => !msgs[i] || m.id !== msgs[i].id ||
+                          m.status !== msgs[i].status ||
+                          m.text !== msgs[i].text);
+    msgs = next;
     favs = new Set((d.favourites || []).map(String));
     near = d.favourites_near || [];
     drawNear();
@@ -4204,6 +4408,20 @@ corrBtn.addEventListener('click', () => {
 
 function dlCell(m) {
   if (editMode) return corrCell(m);
+  // No recording: no download, and no checkbox either, because a bulk
+  // download that silently drops rows is worse than one that cannot
+  // pick them. Undefined means a receiver older than this page, which
+  // never clears the path, so treat it as present.
+  if (m.audio === false) {
+    return `<span class="nodl"
+          title="Recording no longer available -- the transcript is kept"
+          aria-label="Recording no longer available">
+         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor"
+              stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+           <path d="M8.5 3.5v9l-3.5-2.75H2.5v-3.5h2.5z"/>
+           <path d="M11.5 6.5l3 3M14.5 6.5l-3 3"/>
+         </svg></span>`;
+  }
   if (!selMode) {
     return `<a class="dl" href="/download/${m.id}" download
           title="Download recording and transcript"
@@ -4290,7 +4508,34 @@ paintMulti();
 paintCorrect();
 applyFilters();
 
-poll();
+/* Changing the window is a reload, not more of the same list: a
+   different floor means different contents. seenIds is cleared so the
+   arrivals that follow are judged against the new list rather than the
+   old one -- otherwise widening the window would autoplay a day of
+   traffic at you.
+
+   Deliberately not remembered between visits. The log is a live watch
+   and the right thing to open on is the last day, every time. */
+const winSel = document.getElementById('winSel');
+// winLabel is the map's, so the two pages word a span the same way. The
+// spans themselves are the log's own: it stops where the answer would
+// stop being something to send over a phone link.
+[{{LOGSPANS}}].forEach(h => {
+  const o = document.createElement('option');
+  o.value = h; o.textContent = winLabel(h);
+  winSel.appendChild(o);
+});
+winSel.value = String(winH);
+winSel.addEventListener('change', () => {
+  const h = Number(winSel.value);
+  if (h === winH) { return; }
+  winH = h;
+  seenIds = null;
+  statsEl.textContent = 'loading\u2026';
+  poll(true);
+});
+
+poll(true);
 setInterval(poll, 3000);
 setInterval(tick, 1000);
 </script>
@@ -4578,6 +4823,7 @@ REPORT = r"""<!DOCTYPE html>
     --ground:#101A1F; --panel:#16242B; --panel-2:#1B2D35; --rule:#24373F;
     --text:#DCE7EA; --dim:#7C949D; --dimmer:#55696F;
     --temp:#D9776A; --msgs:#7FB2C4; --fan:#5FB3A8; --hold:#C9A227;
+    --bleed:#9D86C9;
   }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--ground); color:var(--text);
@@ -4657,6 +4903,8 @@ REPORT = r"""<!DOCTYPE html>
     <span><i style="background:var(--msgs)"></i>messages per bucket</span>
     <span><i style="background:var(--fan)"></i>fan RPM</span>
     <span><i style="background:var(--hold)"></i>decode held for heat</span>
+    <span><i style="background:var(--bleed)"></i>bleedthrough events
+      (own scale)</span>
   </div>
   <p class="note">
     Temperature is sampled on a fixed interval, so quiet periods are recorded
@@ -4664,6 +4912,22 @@ REPORT = r"""<!DOCTYPE html>
     table and survive a reboot. Comparing the two is the point: a cooler that
     looks worse may simply have had a busier hour, and this is what tells
     them apart.
+  </p>
+  <p class="note">
+    A <b>bleedthrough</b> event is several channels opening within a second
+    and a half of each other. Only one transmission can be on the air at a
+    time on a given frequency, so this is one signal strong enough to push
+    through the filters on all of them at once &mdash; the same audio
+    recorded several times over, a voice attributed to a channel nobody
+    spoke on, and a Ch70 copy filed as a DSC failure when there was no DSC
+    there to find.
+    It is drawn on its own scale rather than against the message count,
+    because by count it is a small part of a busy hour and would be two
+    pixels tall; the number beside the top of the violet is the busiest
+    bucket. The share of everything heard is in <b>bleed share</b> above.
+    Expect both to be high alongside a busy commercial harbour and near
+    zero offshore; a sharp rise after a gain change is the signal to put
+    the gain back.
   </p>
 </main>
 <script>
@@ -4703,10 +4967,17 @@ function draw(data) {
   const hi = Math.ceil((Math.max(...temps, 60) + 2) / 5) * 5;
   const maxMsg = Math.max(1, ...pts.map(p => p.msgs));
   const maxFan = Math.max(1, ...pts.map(p => p.fan || 0));
+  const maxBleed = Math.max(1, ...pts.map(p => p.bleed || 0));
 
   const x = t => PAD.l + (t - data.from) / span * (W - PAD.l - PAD.r);
   const yT = c => PAD.t + (hi - c) / (hi - lo) * (H - PAD.t - PAD.b);
   const yM = n => H - PAD.b - n / maxMsg * (H - PAD.t - PAD.b) * 0.55;
+  // Its own scale, like the fan line, rather than sharing the message
+  // axis. Bleed is a small fraction of a busy hour by count, so on the
+  // message scale a real problem draws as two pixels; what matters here
+  // is the shape over time and how it moves with gain and with where the
+  // boat is, not how it compares to the traffic.
+  const yB = n => H - PAD.b - n / maxBleed * (H - PAD.t - PAD.b) * 0.30;
 
   let g = '';
   for (let v = lo; v <= hi; v += 5) {
@@ -4724,7 +4995,9 @@ function draw(data) {
   }
   g += `<text x="${W-PAD.r+8}" y="${PAD.t+10}" fill="#7FB2C4" font-size="11">
          ${maxMsg}</text>
-        <text x="${W-PAD.r+8}" y="${H-PAD.b}" fill="#7FB2C4" font-size="11">0</text>`;
+        <text x="${W-PAD.r+8}" y="${H-PAD.b}" fill="#7FB2C4" font-size="11">0</text>
+        <text x="${W-PAD.r+8}" y="${yB(maxBleed)+4}" fill="#9D86C9"
+         font-size="11">${maxBleed}</text>`;
 
   const bw = Math.max(1, (W - PAD.l - PAD.r) / pts.length - 1);
   let bars = '';
@@ -4733,6 +5006,16 @@ function draw(data) {
     const y = yM(p.msgs);
     bars += `<rect x="${x(p.t) - bw/2}" y="${y}" width="${bw}"
               height="${H - PAD.b - y}" fill="#7FB2C4" opacity=".38"/>`;
+  });
+  // Drawn on the same scale as the message bars, deliberately: what
+  // matters is not how many bleed events there were but what share of
+  // everything heard they account for, and sharing an axis shows that
+  // without any arithmetic.
+  pts.forEach(p => {
+    if (!p.bleed) return;
+    const y = yB(p.bleed);
+    bars += `<rect x="${x(p.t) - bw/2}" y="${y}" width="${bw}"
+              height="${H - PAD.b - y}" fill="#9D86C9" opacity=".8"/>`;
   });
   pts.forEach(p => {
     if (!p.held) return;
@@ -4778,12 +5061,15 @@ function draw(data) {
   const peak = temps.length ? Math.max(...temps) : null;
   const msgs = pts.reduce((a,p) => a + p.msgs, 0);
   const held = pts.reduce((a,p) => a + p.held, 0);
+  const bleed = pts.reduce((a,p) => a + (p.bleed || 0), 0);
   const hours = span / 3600;
   document.getElementById('stats').innerHTML = [
     ['mean °C', mean === null ? '—' : mean.toFixed(1)],
     ['peak °C', peak === null ? '—' : peak.toFixed(1)],
     ['messages', msgs],
     ['msgs / hour', (msgs / hours).toFixed(1)],
+    ['bleed / hour', (bleed / hours).toFixed(1)],
+    ['bleed share', msgs ? Math.round(100 * bleed / msgs) + '%' : '—'],
     ['held for heat', held >= 60 ? (held/60).toFixed(1) + ' min'
                                  : held.toFixed(0) + ' s'],
     ['bucket', data.bucket_s >= 60 ? Math.round(data.bucket_s/60) + ' min'
@@ -4857,6 +5143,13 @@ function onMove(ev) {
     `<b>${best.msgs}</b> message${best.msgs === 1 ? '' : 's'}`);
   rows.push(`<br><i style="background:var(--fan)"></i>` +
     (best.fan === null ? '— rpm' : `<b>${best.fan}</b> rpm`));
+  if (best.bleed) {
+    rows.push(`<br><i style="background:var(--bleed)"></i>` +
+      `<b>${best.bleed}</b> bleedthrough` +
+      (best.msgs ? ` <span style="color:var(--dim)">of ${best.msgs}` +
+                   ` (${Math.round(100 * best.bleed / best.msgs)}%)</span>`
+                 : ''));
+  }
   if (best.held) {
     rows.push(`<br><i style="background:var(--hold)"></i>` +
       `<b>${best.held.toFixed(0)} s</b> held`);
@@ -8863,21 +9156,7 @@ MAP_PAGE = r"""<!DOCTYPE html>
 <script>
 const DATA = __DATA__;
 const STATION = __STATION__;
-const WINDOWS = (() => {
-  // 12-hour steps all the way to the two weeks the recorder now keeps.
-  // The two short ones stay: an hour is what you reach for when
-  // something just happened.
-  const w = [1, 6];
-  for (let h = 12; h <= 336; h += 12) { w.push(h); }
-  return w;
-})();
-// Hours stop being readable somewhere past a couple of days, and a
-// 12-hour step lands on half days, so 60 reads as 2.5 days.
-function winLabel(h) {
-  if (h <= 48) { return h + ' hour' + (h === 1 ? '' : 's'); }
-  const d = h / 24;
-  return (Number.isInteger(d) ? d : d.toFixed(1)) + ' days';
-}
+{{WINDOWS}}
 // Vessels is the opening view: the common question on arriving is
 // what is moving out there, and the message dots are still drawn the
 // moment a vessel is picked or a transmission is linked to. A deep
@@ -9795,8 +10074,12 @@ function buildMarks() {
     // Shown only because the toggle is on: stopped, and not the
     // vessel in hand. She keeps the full ring whatever her speed --
     // having clicked her you should not have to hunt for a 7px dot.
-    const still = showAll && vessel !== m
-                  && (n.sog || 0) <= UNDER_WAY_KT;
+    // Two reasons to draw a stopped vessel: the toggle asked for all of
+    // them, or she came to rest during a replay and the server flagged
+    // her so she would not vanish mid-track. Either way she gets the
+    // at-rest mark rather than an arrow pointing nowhere.
+    const still = vessel !== m && (n.sog || 0) <= UNDER_WAY_KT
+                  && (showAll || n.rested);
     const dir = !still && cogOk(n.cog);
     const col = bandCol(band(n.sog));
     // In Vessels mode a mark is a way in: click it for her track.
@@ -12374,6 +12657,38 @@ if (!sel && scrubT === null) { refreshCtx(); }
 # the map's connection: it is absent until the ingest has run once, and
 # a missing file must cost this endpoint an answer, not every other
 # page a connection.
+# --- The log's page size -----------------------------------------------
+# Retention is a fortnight on disk, so "everything we still hold" stopped
+# being a sane thing to send. The window decides how far back the page is
+# willing to look; these decide how much of it travels at once, and they
+# are deliberately independent: choosing Week must not mean downloading a
+# week. A poll asks for POLL, which only has to cover rows that can still
+# change -- a transcription finishing, a correction landing -- because
+# anything older is settled and the page already holds it.
+# A window means the window. Whatever span is chosen, every message in it
+# is sent, and no row cap does quiet arithmetic behind the label. The log
+# was briefly clipped at 1500 rows, which made "24 hours" mean "nothing
+# older than a day" and reported the cap in the header as a count.
+#
+# What bounds the page is the longest span it offers instead. Measured
+# 2 December on the boat: 479 bytes a message over the wire and about 2300
+# messages in a busy day, so a day is roughly 1.1 MB and two days 2.2 MB.
+# A fortnight would be 15 MB, which is not something to send a phone at
+# sea, so the log stops at 48 hours; Search and Export reach further and
+# are built for it. The map still offers the full fortnight because it
+# sends positions, not transcripts.
+LOG_SPANS = (1, 6, 12, 24, 36, 48)
+LOG_DEFAULT_H = 12       # what the page opens on
+LOG_PAGE = 20000         # a whole window; far above any real 48 hours
+LOG_MAX = 20000          # hard ceiling on any one answer
+LOG_POLL = 60            # the newest few, every few seconds
+
+# Done once at import rather than per request: both sides are constants.
+PAGE = (PAGE.replace("{{WINDOWS}}", WINDOW_JS)
+            .replace("{{LOGSPANS}}", ", ".join(str(h) for h in LOG_SPANS))
+            .replace("{{LOGDEFH}}", str(LOG_DEFAULT_H)))
+MAP_PAGE = MAP_PAGE.replace("{{WINDOWS}}", WINDOW_JS)
+
 TRACK_DB = os.path.expanduser("~/watchkeeper/audio/ais_track.db")
 TRACK_MAX_PTS = 3000      # target after thinning, per vessel per window
 TRACK_GAP_S = 1800        # a longer hole is a gap in reception, not a leg
@@ -13002,13 +13317,24 @@ def fleet_at(when, db_path, half=FLEET_HALF_S, want="moving", bbox=None):
     # instant and the first at or after it. One pass, no per-vessel
     # queries: at a few dozen vessels either would do, but the window
     # can hold several hundred.
-    before, after = {}, {}
+    # under_way: every vessel with any fix in the window showing way on.
+    # A vessel that anchors part-way through a replay used to fall
+    # between the two answers -- out of `moving` because she has
+    # stopped, and absent from the `rest` snapshot because that was
+    # taken before she did -- so she simply vanished off the map. She
+    # is still reporting (a Class A at anchor sends every three
+    # minutes), so the honest answer is to keep drawing her, at rest.
+    # A vessel that leaves coverage stops reporting altogether, has no
+    # fix near the instant, and correctly disappears.
+    before, after, under_way = {}, {}, set()
     sane_now = time.time()
     for m, t, lat, lon, sog, cog in rows:
         # An impossible fix would be interpolated THROUGH, dragging the
         # arrow across the map for the whole leg either side of it.
         if not _fix_sane(t, lat, lon, sane_now):
             continue
+        if sog is not None and sog > FLEET_MIN_SOG:
+            under_way.add(m)
         if t <= when:
             before[m] = (t, lat, lon, sog, cog)
         elif m not in after:
@@ -13027,7 +13353,13 @@ def fleet_at(when, db_path, half=FLEET_HALF_S, want="moving", bbox=None):
             lat, lon, sog, cog = r[1], r[2], r[3], r[4]
             age = abs(when - r[0])
         moving = sog is not None and sog > FLEET_MIN_SOG
-        if (want == "moving" and not moving) or (want == "rest" and moving):
+        # Stopped now, but making way somewhere in this window: answered
+        # for on the `moving` path so a replay does not lose her. The
+        # `rest` path is unchanged -- she belongs there too, and both
+        # land in the same Set on the page.
+        rested = not moving and m in under_way
+        if (want == "moving" and not (moving or rested)) \
+                or (want == "rest" and moving):
             continue
         if bbox is not None and not (bbox[0] <= lat <= bbox[2]
                                      and bbox[1] <= lon <= bbox[3]):
@@ -13041,7 +13373,10 @@ def fleet_at(when, db_path, half=FLEET_HALF_S, want="moving", bbox=None):
                     # than inventing a zero.
                     "sog": None if sog is None else round(sog / 10.0, 1),
                     "cog": None if cog is None else round(cog / 10.0, 1),
-                    "age": int(age)})
+                    "age": int(age),
+                    # Only on the ones that stopped during the window, so
+                    # the payload does not grow for an ordinary frame.
+                    **({"rested": True} if rested else {})})
     out.sort(key=lambda v: v["mmsi"])
     cap = FLEET_MAX if want == "moving" else FLEET_MAX_ALL
     truncated = len(out) > cap
@@ -14821,13 +15156,24 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/messages":
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
             try:
-                # The configured ring size, not a second copy of
-                # it: max_messages caps what is kept, and drawing
-                # fewer than that just hides recordings we still
-                # hold.
-                messages = self.data.messages(
-                    limit=getattr(wk, "MAX_MESSAGES", 2000))
+                # hours=0 or "all" lifts the floor; the cap still applies.
+                raw = q.get("hours", [str(LOG_DEFAULT_H)])[0]
+                hours = None if raw in ("0", "all") else float(raw)
+            except ValueError:
+                hours = 24.0
+            try:
+                limit = int(q.get("limit", [LOG_PAGE])[0])
+            except ValueError:
+                limit = LOG_PAGE
+            limit = max(1, min(LOG_MAX, limit))
+            try:
+                # Bounded by the window and the page, never by the ring.
+                # It used to ask for MAX_MESSAGES, which was fine at a
+                # 3000-row ring on a tmpfs and became a fortnight of
+                # traffic down a phone link once retention went to disk.
+                messages = self.data.messages(limit=limit, hours=hours)
                 preset = active_preset(messages, self.preset)
                 payload = {
                     "now": time.time(),
@@ -14836,6 +15182,12 @@ class Handler(BaseHTTPRequestHandler):
                     "channels": channel_info(preset),
                     "home": home_info(),
                     "messages": messages,
+                    # Only when the page asked for a whole window. A poll
+                    # fetches the newest few and has no business counting
+                    # the table every three seconds.
+                    **({"window_total":
+                        self.data.message_count(hours)}
+                       if limit >= LOG_PAGE else {}),
                     "favourites": favourite_mmsis(self.data.db_path),
                     "favourites_near": favourites_near(self.data.db_path),
                 }

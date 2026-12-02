@@ -58,6 +58,7 @@ whole pipeline over recorded clips:
 """
 
 import argparse
+import ctypes
 import gc
 import json
 import math
@@ -802,6 +803,42 @@ class Result:
 # The layer
 # ===========================================================================
 
+def _rss_bytes():
+    """Resident set size of this process, or None where /proc is absent."""
+    try:
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _trim_malloc():
+    """Hand freed arenas back to the operating system. -> (before, after) GB.
+
+    gc.collect() drops the Python references, but glibc keeps the freed
+    pages on its own free lists and the resident size does not fall.
+    Measured overnight on 2 December 2026: releasing the second-pass model
+    gave back between 100 MB and 1 GB of the roughly 2 GB it had taken,
+    never the whole of it, and that shortfall is what walked the process up
+    towards its ceiling over a few hours.
+
+    malloc_trim(0) releases what it can. It is glibc-only and advisory: a
+    fragmented arena with a live allocation near the top stays put, so this
+    is best effort and never a guarantee. Returns None where it could not
+    be called or RSS could not be read, so the caller says nothing rather
+    than quoting a figure it does not have.
+    """
+    before = _rss_bytes()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        return None
+    after = _rss_bytes()
+    if before is None or after is None:
+        return None
+    return (before / 2**30, after / 2**30)
+
+
 class Engines:
     """Parakeet always; medium.en on demand, and released when idle.
 
@@ -939,9 +976,12 @@ class Engines:
             return False
         self._wh = None
         gc.collect()
+        freed = _trim_malloc()
         if self.log:
-            self.log.info("second-pass model released after %.0fs idle",
-                          self.idle_release_s)
+            self.log.info("second-pass model released after %.0fs idle%s",
+                          self.idle_release_s,
+                          "" if freed is None else
+                          " (rss %.2f -> %.2f GB)" % freed)
         return True
 
     # ----------------------------------------------------------- decoding
