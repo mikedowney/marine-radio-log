@@ -20,16 +20,32 @@ Run it every few minutes across the quiet hours rather than once: it then
 fires on the FIRST genuinely quiet window it finds instead of giving up
 because the one moment it looked happened to be busy.
 
-Audio lives on tmpfs, which survives a service restart, and watchkeeper
-re-queues interrupted transcriptions on startup -- so a restart between
-transmissions costs nothing but the dead air.
+Audio lives on the card, and watchkeeper re-queues interrupted
+transcriptions on startup -- so a restart between transmissions costs
+nothing but the dead air. (It used to live on tmpfs, which survived a
+service restart but not a reboot.)
 
 --dry-run reports the decision and changes nothing.
 """
-import argparse, os, sqlite3, subprocess, sys, time
+import argparse, getpass, os, sqlite3, subprocess, sys, time
 
-DB = os.path.expanduser("~downeym/watchkeeper/watchkeeper.db")
-UNIT = "watchkeeper@downeym"
+
+def _user():
+    """Whose watchkeeper this looks after.
+
+    Under cron as root there is no login name worth inferring -- it would
+    resolve to root, and ~root/watchkeeper does not exist -- which is why
+    the crontab line sets WATCHKEEPER_USER. The fallbacks keep an
+    interactive or sudo run working with no environment set at all.
+    """
+    return (os.environ.get("WATCHKEEPER_USER")
+            or os.environ.get("SUDO_USER")
+            or getpass.getuser())
+
+
+USER = _user()
+DB = os.path.expanduser("~%s/watchkeeper/watchkeeper.db" % USER)
+UNIT = "watchkeeper@%s" % USER
 PATTERN = "watchkeeper.py --preset"
 
 
@@ -110,6 +126,11 @@ def main():
                     help="ignore the once-a-day stamp")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+
+    if not os.path.exists(DB):
+        log("no log at %s -- set WATCHKEEPER_USER to the account the "
+            "watchkeeper runs as (resolved %r)" % (DB, USER))
+        return 2
 
     today = time.strftime("%Y-%m-%d")
     if not a.any_time and not a.dry_run:
