@@ -842,7 +842,20 @@ timeout_s = 600
 # No channel= term, which both ends read as "every channel": the API leaves
 # the filter unset, and the brief page selects all of them when the configured
 # list is empty. Name channels here to narrow it.
-export_query = "hours=24&text=1&min_quality=55&min_duration=3"
+# hours=last means "since the last briefing": resolved when the run starts,
+# from the newest brief on disk, falling back to 24 hours when there is no
+# previous one. A fixed window re-reads whatever the last brief already
+# covered and reports the overlap a second time.
+export_query = "hours=last&text=1&min_quality=55&min_duration=3"
+
+# Row cap on what the brief reads. 0 means no cap, which is the default and
+# almost certainly what you want: this was 1200 until 5 December, and on a
+# busy day that silently handed the model the most recent 1200 of ~2300 and
+# left the earlier half of a "last 24 hours" brief unexamined. Rows come back
+# newest first, so a cap truncates the BEGINNING of the window. Set it only
+# to bound cost, and read the "of N matching" count on each brief to see
+# whether it is biting.
+max_messages = 0
 
 # Dollars per million tokens, for the cost shown on each brief. Both zero
 # hides the cost. There is no sensible default -- providers price differently

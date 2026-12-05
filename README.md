@@ -32,7 +32,10 @@ keeping a watch on 16.
 - **A log you can bound.** A **Window** dropdown chooses how far back the log
   reaches — an hour, six, twelve, a day, thirty-six, forty-eight — and it opens
   on twelve. The filter is applied in the query, not in the browser, so a phone
-  on a slow link asks for a day and gets a day. It still updates live.
+  on a slow link asks for a day and gets a day. It still updates live, and a
+  link that names one message — a clip link in the AI brief, a search result,
+  the distress badge — widens the window by itself to reach that message, and
+  says so.
 - **Two-pass transcription**, running locally — no internet, no cloud, no
   account. Parakeet reads everything; `medium.en` re-reads what Parakeet
   struggled with. See [transcription](#transcription-two-passes).
@@ -43,6 +46,11 @@ keeping a watch on 16.
 - **A JSON export** with channel, time-window, age, quality and duration
   filters, for analysis elsewhere — with a form over it so you do not have to
   write query strings on a phone.
+- **An AI brief that reads a window you choose**, defaulting to *since the
+  last briefing* so consecutive runs do not re-read the same traffic. The
+  channel list shows how many messages each filter setting would actually
+  send, so a run can be sized before it is paid for, and there is no silent
+  cap on how much it reads.
 - **A readability score** (0–100) per message, derived from the spectral
   flatness of the audio, with a slider to hide the noise-only captures.
 - **Distress flagging** on keywords, so a mayday stands out in the log.
@@ -64,7 +72,19 @@ keeping a watch on 16.
   you choose — an hour up to a fortnight — that you can scrub or play back at
   60×, a distance tool, and a side log that tails live.
 - **DSC decoding on Ch70**, so the digital calls that precede a voice exchange
-  are logged with it rather than heard as a burst of noise.
+  are logged with it rather than heard as a burst of noise. A distress *alert*
+  is marked as one and shown loud; a plain *acknowledgement* — the Coast Guard
+  answering someone else's alert — is not, because during a real incident
+  those outnumber the alert and badging them the same way buries it. An
+  acknowledgement that carries the casualty's **position** is loud again, and
+  gets a map pin and a range: when the alert itself is too far off to receive,
+  that may be the only place the position ever reaches you.
+- **A distress layer on the chart.** A DSC distress with a position is drawn
+  as a pulsing mark — red under an hour old, amber to two, grey to three, then
+  gone — above everything else on the map, following the replay timeline. The
+  header chip holds a DSC distress for three hours against thirty minutes for
+  a voice keyword match, because one is a protocol field and the other is a
+  guess.
 - **Favourites and proximity alerts.** Pin the vessels you care about; the log
   tells you when one of them is close and moving.
 - **A thermal report**, because on a Pi this is a thermal problem as much as a

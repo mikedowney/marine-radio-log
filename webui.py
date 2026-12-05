@@ -704,6 +704,11 @@ DSC_JSON = (","
             " json_extract(raw,'$.calls[0].message.telecommand_1.symbol')"
             " AS tc1,"
             " json_extract(raw,'$.calls[0].eos.symbol') AS eos,"
+            # Who the call is ABOUT, which is not who sent it: an
+            # acknowledgement or a relay carries the distressed station's
+            # MMSI, and without it the line can say that a distress was
+            # answered but not whose.
+            " json_extract(raw,'$.calls[0].distress_mmsi') AS dmmsi,"
             " json_extract(raw,"
             "'$.calls[0].message.communication.primary.channel') AS wchan")
 DSC_TAIL = " FROM dsc ORDER BY id DESC LIMIT 2000"
@@ -796,6 +801,7 @@ def _dsc_rows_raw(db_path):
             "ecc": r["ecc_ok"],
             "tc1": _dsc_col(r, "tc1"),
             "eos": _dsc_col(r, "eos"),
+            "dmmsi": _dsc_col(r, "dmmsi"),
             "wchan": _dsc_col(r, "wchan") or _comms_channel(r["comms"]),
             "name": v.get("name"),
             "nm": (round(v["distance_nm"], 1)
@@ -1507,6 +1513,50 @@ class Data:
             return c.execute(
                 "SELECT COUNT(*) FROM messages" + where, args).fetchone()[0]
 
+    def locate(self, msg_id):
+        """Where one message sits in time, for a deep link into the log.
+
+        The log serves a window, so `/#m<id>` naming something older than
+        it finds nothing among the rows the page holds. The page asks here
+        when that happens. The answer says when the message was, the
+        smallest window that would reach it, and the history id if there
+        is one -- so the page can widen itself, or hand off to /context
+        for something older than the log is ever willing to serve.
+
+        A null `hid` is not an error: a row enters history when its
+        recording is pruned, so anything recent enough to still have
+        audio has no history row yet.
+        """
+        with self._conn() as c:
+            hist = bool(c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+                " AND name = 'history'").fetchone())
+            hid = ("(SELECT h.hid FROM history h"
+                   "  WHERE h.started_at = m.started_at"
+                   "    AND h.channel = m.channel)") if hist else "NULL"
+            r = c.execute(
+                "SELECT m.id, m.started_at, m.channel, m.audio_path, "
+                + hid + " AS hid"
+                " FROM messages m WHERE m.id = ?", (int(msg_id),)).fetchone()
+        if r is None:
+            return None
+        try:
+            started = datetime.fromisoformat(r["started_at"])
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+        except (ValueError, TypeError):
+            return None
+        # Negative when the clock has stepped backwards since the row was
+        # written, which on a box with no RTC is a real morning. The
+        # smallest span then wins, which is the right answer: it is in the
+        # window already.
+        need = (datetime.now(timezone.utc) - started).total_seconds() / 3600.0
+        return {"id": r["id"], "hid": r["hid"], "channel": r["channel"],
+                "started": started.timestamp(),
+                "need_hours": round(need, 3),
+                "span": next((h for h in LOG_SPANS if h >= need), None),
+                "audio": bool(r["audio_path"])}
+
     def messages(self, limit=100, hours=None):
         """The newest `limit` messages, optionally only the last `hours`.
 
@@ -1588,6 +1638,15 @@ class Data:
                     m["dsc"] = d
                     if d.get("badges"):
                         m["vessels"] = d["badges"]
+                    # The position the call carried, onto the row's own
+                    # list, so it gets the pin and the range every other
+                    # position gets. A Ch70 row has no transcript and so
+                    # no parsed position to collide with.
+                    dp = dsc_position(d)
+                    if dp:
+                        m["pos"] = (m.get("pos") or []) + [dp]
+                        d["poslabel"] = dp["label"]
+                        d["posnm"] = dp.get("nm")
         tags = vessel_tags(self.db_path)
         if tags:
             for m, r in zip(out, rows):
@@ -1772,24 +1831,41 @@ class Data:
                 " ORDER BY channel")]
 
 
-    def export_channels(self, hours=None):
+    def export_channels(self, hours=None, min_quality=None,
+                        min_duration=None, text_only=False):
         """Channel labels present in history, with their request key.
 
         `hours` narrows it to what has been heard recently. A channel that
         was switched off a week ago is still in history for ever, and
         offering it as a filter choice that returns nothing is worse than
         not offering it.
+
+        The quality, duration and text filters are applied with exactly
+        the clauses export() uses -- NULL passing on both numbers, the
+        transcript trimmed before it is tested -- so the number beside a
+        channel is the number of messages the brief would actually read.
+        A count arrived at a different way would be a different number,
+        and the whole point of showing it is to size the run.
         """
-        where, args = "", []
+        where, args = [], []
         if hours:
-            where = (" WHERE CAST(strftime('%s', started_at) AS INTEGER)"
-                     " >= CAST(strftime('%s', 'now') AS INTEGER) - ?")
-            args = [int(float(hours) * 3600)]
+            where.append("CAST(strftime('%s', started_at) AS INTEGER)"
+                         " >= CAST(strftime('%s', 'now') AS INTEGER) - ?")
+            args.append(int(float(hours) * 3600))
+        if text_only:
+            where.append("transcript IS NOT NULL AND TRIM(transcript) <> ''")
+        if min_quality is not None:
+            where.append("(quality IS NULL OR quality >= ?)")
+            args.append(float(min_quality))
+        if min_duration is not None:
+            where.append("(duration_s IS NULL OR duration_s >= ?)")
+            args.append(float(min_duration))
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
         with self._conn() as c:
             rows = c.execute(
                 "SELECT channel, COUNT(*) AS n,"
                 "       MIN(started_at) AS first, MAX(started_at) AS last"
-                "  FROM history" + where +
+                "  FROM history" + clause +
                 " GROUP BY channel ORDER BY channel", args).fetchall()
         return [{"channel": r["channel"], "key": channel_key(r["channel"]),
                  "messages": r["n"], "first": r["first"], "last": r["last"]}
@@ -2108,6 +2184,38 @@ def stored_positions(row):
     return wk.positions_in(text)
 
 
+def dsc_position(d):
+    """The casualty's position out of a DSC call, shaped like a parsed one.
+
+    A distress alert carries where the vessel is and an acknowledgement
+    echoes it, which makes this the most actionable field on Ch70. It was
+    being printed as bare decimals with no pin and no range, while a
+    position merely spoken aloud on Ch16 got both.
+
+    Built in the shape stored_positions() returns, so the pin, the range
+    tag and the export block take it without knowing where it came from.
+    Deliberately NOT filtered by max_nm the way a spoken position is: a
+    distress twenty miles off is the one you most need to see.
+    """
+    lat, lon = d.get("lat"), d.get("lon")
+    if lat is None or lon is None:
+        return None
+    entry = {"lat": round(lat, 6), "lon": round(lon, 6),
+             "label": wk.format_position(lat, lon),
+             "url": wk.maps_url(lat, lon),
+             "assumed": False,
+             "dsc": True}
+    try:
+        home = wk.current_home()
+    except Exception:                                       # noqa: BLE001
+        home = None
+    if home:
+        entry["nm"] = round(wk.haversine_nm(home[0], home[1], lat, lon), 1)
+        entry["url_fit"] = wk.maps_url_fit(lat, lon, home[0], home[1],
+                                           entry["nm"])
+    return entry
+
+
 def _positions_block(row):
     """Positions read out in the message, for the exported text file.
 
@@ -2408,7 +2516,25 @@ MARK_DSC_JS = "//__DSC_JS__"
 # the context page. It used to live inside the log page's
 # template, which is why neither of the other two could show
 # a DSC burst at all.
-DSC_JS = r"""function dscLine(d) {
+DSC_JS = r"""// When a Ch70 row is an emergency. One definition, used for the words,
+// the colour and the row itself, so the three cannot drift apart.
+//
+// An acknowledgement that carries the casualty's POSITION is treated as
+// loudly as an alert. It is the message that says where to look, and on
+// 5 December it was the only one that did -- the alert itself was never
+// received here, and six acknowledgements carried the position for nine
+// minutes while the log showed them in the same blue as a radio check.
+function dscAlarm(d) {
+  if (!d || !d.ok) return false;
+  const cat = (d.category || '').toLowerCase();
+  if (cat === 'urgency') return true;
+  if (cat !== 'distress') return false;
+  const tc1 = d.tc1 == null ? null : String(d.tc1);
+  if (tc1 === '110') return d.lat != null && d.lon != null;
+  return true;              // an alert, a relay, or a telecommand we could
+}                           // not read -- none of which to play down
+
+function dscLine(d) {
   if (!d) return null;
   if (!d.ok) {
     return { cls: 'text quiet',
@@ -2417,9 +2543,26 @@ DSC_JS = r"""function dscLine(d) {
                   : 'Ch70 opened — no DSC detected' };
   }
   const cat = (d.category || '').toLowerCase();
-  const loud = cat === 'distress' || cat === 'urgency';
   const tc1 = d.tc1 == null ? null : String(d.tc1);
   const eos = d.eos == null ? null : String(d.eos);
+  // An acknowledgement is not an alert -- it is a station ANSWERING
+  // someone else's distress. Both carry category "distress", and this
+  // line used to print the category and stop, so the Coast Guard
+  // replying was badged exactly like a vessel declaring an emergency.
+  // The tc1 === '110' branch further down could never be reached for a
+  // distress call, because the category test caught it first.
+  //
+  // A relay stays loud. That is a distress being passed on, sometimes by
+  // the only station that heard it.
+  const isAck = tc1 === '110';
+  const isRelay = tc1 === '112';
+  // The format specifier, not the telecommand, is what identifies a real
+  // alert: a distress alert is format 112 "distress" and carries NO
+  // telecommand at all, while an acknowledgement and a relay are both
+  // format 116 "all ships" and are told apart by theirs.
+  const alertFmt = String(d.fmt || '').toLowerCase() === 'distress';
+  const hasPos = d.lat != null && d.lon != null;
+  const loud = dscAlarm(d);
   const selfAddr = d.to && d.to === d.mmsi;
   const bits = [];
 
@@ -2427,8 +2570,31 @@ DSC_JS = r"""function dscLine(d) {
   // never showed. Only the ones that actually turn up on Ch70 get
   // their own words; the rest fall through to the symbol so an unusual
   // call is still identifiable rather than silently mislabelled.
-  if (loud) {
-    bits.push(cat);
+  if (cat === 'distress' && (isAck || isRelay)) {
+    bits.push(isRelay ? 'distress relay'
+              : hasPos ? 'distress position relayed by an acknowledgement'
+                       : 'distress acknowledgement (not an alert)');
+    // Whose distress. All zeros is what an acknowledgement echoes back
+    // when the alert it answers carried no usable identity, which is
+    // worth saying in words rather than printing 000000000 and leaving
+    // it to be read as a real MMSI.
+    const dm = d.dmmsi == null ? '' : String(d.dmmsi);
+    if (/[1-9]/.test(dm)) {
+      const dwho = dscStation(dm);
+      bits.push('for ' + dm + (dwho ? ' \u2014 ' + dwho : ''));
+    } else if (dm) {
+      bits.push('for a station it does not identify');
+    }
+    if (d.nature) bits.push(d.nature);
+  } else if (loud) {
+    // "alert" is claimed from the format, or from a telecommand that was
+    // read and was neither an acknowledgement nor a relay. dsc_select()
+    // drops the JSON columns on a SQLite without JSON1, and an all-ships
+    // distress call with no telecommand to read could be either -- so
+    // there, fall back to the bare category rather than assert the wrong
+    // one.
+    bits.push(cat !== 'distress' ? cat
+              : (alertFmt || tc1 !== null ? 'distress alert' : 'distress'));
     if (d.nature) bits.push(d.nature);
   } else if (tc1 === '118') {
     bits.push('radio test');
@@ -2486,7 +2652,18 @@ DSC_JS = r"""function dscLine(d) {
     bits.push(d.nm + ' nm' + (d.brg == null ? ''
               : ' ' + String(d.brg).padStart(3, '0') + '°'));
   }
-  if (d.lat != null) bits.push(d.lat.toFixed(4) + ', ' + d.lon.toFixed(4));
+  if (d.poslabel) {
+    bits.push(d.poslabel);
+    // fmtNm()'s rule, inlined: this constant is shared with the map page
+    // and must not depend on a helper only the log defines. Without it the
+    // pin beside the row reads "23 nm" while the text reads "23.2 nm".
+    if (d.posnm != null) {
+      bits.push((d.posnm < 10 ? d.posnm.toFixed(1)
+                              : Math.round(d.posnm)) + ' nm');
+    }
+  } else if (d.lat != null) {
+    bits.push(d.lat.toFixed(4) + ', ' + d.lon.toFixed(4));
+  }
   if (d.utc) bits.push('utc ' + d.utc);
   if (d.ecc === 0) bits.push('ECC FAILED');
   return { cls: loud ? 'text dscloud' : 'text dsc',
@@ -3380,6 +3557,14 @@ PAGE = r"""<!DOCTYPE html>
     background-repeat: no-repeat;
   }
   .toggle.win:focus { outline:1px solid var(--rule); }
+  /* Says what the page did to itself to reach a linked message. The map
+     widens its window silently because its dropdown is in view next to
+     the timeline; here the log can be scrolled far from the controls,
+     so the change is stated where the reader is looking. */
+  .jumpnote { margin:8px 12px 0; padding:8px 10px; border-radius:6px;
+              background:var(--panel-2); border:1px solid var(--rule);
+              font-size:13px; line-height:1.4; }
+  .jumpnote a { color:var(--accent); }
 
   .posbox { margin-top:8px; padding-top:8px; border-top:1px solid var(--rule); }
   .posrow { display:flex; gap:8px; align-items:center; }
@@ -3467,6 +3652,7 @@ PAGE = r"""<!DOCTYPE html>
   </div>
 </header>
 
+<div class="jumpnote" id="jumpNote" role="status" hidden></div>
 <main id="log"><div class="empty">Listening. Nothing heard yet.</div></main>
 
 
@@ -3724,18 +3910,34 @@ favChip.addEventListener('click', e => {
 });
 
 // How long an incident stays in the header after its last transmission.
+//
+// Two windows, because the two kinds of evidence are not comparable. A
+// DSC distress is a protocol field: it says distress or it does not,
+// and three hours of a chip costs nothing. Voice is a keyword guess
+// over a transcript, and "disabled", "assistance" and "emergency" are
+// routine Coast Guard traffic -- at three hours that chip would be lit
+// most of the day and would stop meaning anything.
 const DISTRESS_WINDOW_S = 1800;
+const DSC_DISTRESS_WINDOW_S = 3 * 3600;
 let distressActive = null;
 
 function drawDistress(now) {
   let newest = null;
   for (const m of msgs) {
-    if (!flagged(m)) continue;
+    // flagged() matches distress wording in a transcript, and a Ch70 row
+    // has none -- so until 5 December a DSC distress could not raise the
+    // chip at all. It would colour a row red and wait to be scrolled
+    // past, which for the one message class that is always an emergency
+    // is the wrong way round. dscAlarm() is the same test the row and
+    // the colour use, so the three cannot disagree about what counts.
+    const byDsc = dscAlarm(m.dsc);
+    if (!flagged(m) && !byDsc) continue;
     // m.started > now looks impossible, but skew is an estimate and a
     // message can land a fraction ahead of the local clock. Without this the
     // window is open-ended into the future: every urgent message in the list
     // counts from the moment the page loads, and the age renders negative.
-    if (m.started > now || now - m.started > DISTRESS_WINDOW_S) continue;
+    const win = byDsc ? DSC_DISTRESS_WINDOW_S : DISTRESS_WINDOW_S;
+    if (m.started > now || now - m.started > win) continue;
     if (!newest || m.started > newest.started) newest = m;
   }
   distressChip.hidden = !newest;
@@ -3772,10 +3974,95 @@ function hashId() {
   return m ? +m[1] : null;
 }
 
+// A /#m<id> link -- from the AI brief, or shared -- can name a message
+// outside the window the page opens on: the log opens on 12 hours, a brief
+// covers the last 24, and briefs are kept for a month. The window is
+// resolved from the message here, at click time, rather than baked into
+// the link, so a link shared today is still right next week.
+let locating = null;
+const located = new Set();      // one arrival, one resolve; never a loop
+
+function jumpNote(text, link) {
+  const el = document.getElementById('jumpNote');
+  if (!el) { return; }
+  if (!text) { el.hidden = true; el.textContent = ''; return; }
+  el.textContent = text + ' ';
+  if (link) {
+    const a = document.createElement('a');
+    a.href = link.href;
+    a.textContent = link.text;
+    el.appendChild(a);
+  }
+  el.hidden = false;
+}
+
+async function locateAndJump(id) {
+  if (locating === id || located.has(id)) { return; }
+  locating = id;
+  let d = null;
+  try {
+    const r = await fetch('/api/locate?id=' + id, { cache: 'no-store' });
+    d = await r.json();
+  } catch (e) { d = null; }
+  locating = null;
+  located.add(id);
+
+  if (!d || !d.found) {
+    jumpNote('That clip is no longer in the log.');
+    jumpDone = id;
+    return;
+  }
+  const when = new Date(d.started * 1000)
+    .toLocaleString([], { month: 'short', day: 'numeric',
+                          hour: '2-digit', minute: '2-digit' });
+  if (!d.span) {
+    // Older than the log is ever willing to serve. The spans stop at 48
+    // hours on purpose -- a fortnight of transcripts is 15 MB -- so hand
+    // off rather than pretend. /context reads it in its surroundings;
+    // Search reaches anything history still holds.
+    jumpNote('That message is from ' + when + ", beyond the log's longest "
+             + 'window.',
+             d.hid ? { href: '/context?hid=' + d.hid,
+                       text: 'Read it in context' }
+                   : { href: '/search', text: 'Find it in Search' });
+    jumpDone = id;
+    return;
+  }
+  const widened = d.span > winH;
+  if (widened) { winH = d.span; winSel.value = String(winH); }
+  seenIds = null;
+  statsEl.textContent = 'loading\u2026';
+  await poll(true);
+  jumpDone = null;
+  focusFromHash();
+  if (!msgs.some(x => x.id === id)) {
+    // In range by the clock and still not returned: the only way left is
+    // the page cap. Say so instead of leaving a dead link.
+    jumpNote('That message is from ' + when + ' and should be in view, but '
+             + 'the log did not return it.',
+             d.hid ? { href: '/context?hid=' + d.hid,
+                       text: 'Read it in context' }
+                   : { href: '/search', text: 'Find it in Search' });
+  } else if (widened) {
+    jumpNote('Window widened to ' + winLabel(d.span)
+             + ' to reach this message, from ' + when + '.');
+  }
+}
+
 function focusFromHash() {
   const id = hashId();
-  if (id === null || !msgs.length) return;
-  if (!msgs.some(x => x.id === id)) return;   // aged out, or not loaded yet
+  if (id === null) return;
+  // No `!msgs.length` guard: every caller runs after a poll has returned
+  // or from a header badge, so an empty list means the window is empty --
+  // which at a quiet berth overnight is the normal case, and exactly when
+  // a link to yesterday needs resolving rather than dropping.
+  if (!msgs.some(x => x.id === id)) {
+    // Before this the function simply returned here, so a brief's link to
+    // anything older than the window landed on an ordinary log page and
+    // said nothing whatever about it.
+    locateAndJump(id);
+    return;
+  }
   if (!shown.some(x => x.id === id)) {
     const target = msgs.find(x => x.id === id);
     snrCut.value = 0;
@@ -3809,7 +4096,12 @@ function maybeJump() {
   focusFromHash();
 }
 
-window.addEventListener('hashchange', () => { jumpDone = null; maybeJump(); });
+window.addEventListener('hashchange', () => {
+  jumpDone = null;
+  located.clear();
+  jumpNote(null);
+  maybeJump();
+});
 
 function applyFilters() {
   const cut = +snrCut.value;
@@ -3820,9 +4112,17 @@ function applyFilters() {
   const dur = +durCut.value;
   durLabel.textContent = dur ? `\u2265 ${dur}s` : 'Any length';
   durLabel.classList.toggle('off', dur === 0);
+  // A DSC burst is one to two seconds of FFSK, and its "quality" is a
+  // spectral-flatness reading taken of data rather than speech. Both
+  // sliders are meaningless on Ch70, and the length one was hiding
+  // distress traffic outright: at 1.5 s it cut six of the ten
+  // acknowledgements on 5 December, including every one that carried the
+  // casualty's position.
+  const ch70 = m => !!m.dsc || /\bch\s*70\b/i.test(m.channel || '');
   const passes = m =>
-    (m.q === null || m.q === undefined || m.q >= cut) &&
-    (m.duration === null || m.duration === undefined || m.duration >= dur) &&
+    (ch70(m) || m.q === null || m.q === undefined || m.q >= cut) &&
+    (ch70(m) || m.duration === null || m.duration === undefined
+             || m.duration >= dur) &&
     !(hideEmpty && noSpeech(m)) &&
     !(taggedOnly && !tagged(m));
   shown = msgs.filter(m => passes(m) && !muted.has(m.channel));
@@ -3909,8 +4209,11 @@ function render() {
   log.innerHTML = '';
   for (const m of shown) {
     const el = document.createElement('div');
+    // flagged() reads transcript wording and a Ch70 row has no
+    // transcript, so without dscAlarm a DSC distress coloured its text
+    // and left the row looking like any other.
     el.className = 'row' + (playing === m.id ? ' playing' : '')
-                         + (flagged(m) ? ' flagged' : '')
+                         + (flagged(m) || dscAlarm(m.dsc) ? ' flagged' : '')
                          + (selMode && picked.has(m.id) ? ' picked' : '');
     el.tabIndex = 0;
     el.dataset.id = m.id;
@@ -5908,9 +6211,16 @@ AI_DEFAULTS = {
     # leaves the filter unset, and the brief page selects all of them when
     # the configured list is empty. Narrowing to 16 and 22A missed enough
     # that was worth reading on the working channels to be worth the tokens.
-    "export_query": "hours=24&min_quality=55&min_duration=2&text=1",
+    # hours=last means "since the last briefing" -- resolved at run time
+    # from the newest brief on disk, falling back to 24 hours when there is
+    # no previous one. A fixed 24 re-read the overlap and reported it twice.
+    "export_query": "hours=last&min_quality=55&min_duration=2&text=1",
     "base_url": "",      # blank: whatever host the browser used
-    "max_messages": 1200,
+    # 0 means no cap: the brief gets every transmission in the window.
+    # It was 1200, which on a busy day silently handed the model the most
+    # recent 1200 of ~2300 and left the earlier half of a "last 24 hours"
+    # brief unexamined.
+    "max_messages": 0,
     "fields": [],        # blank: BRIEF_FIELDS below
     # What a run costs, in dollars per million tokens, for the figure shown
     # on the brief. Both zero hides the cost: there is no sensible universal
@@ -6465,6 +6775,46 @@ def _post(url, body, headers, timeout, what):
         raise RuntimeError("could not reach %s: %s" % (what, e.reason))
 
 
+SINCE_LAST_FALLBACK_H = 24.0
+
+
+def hours_since_last_brief(cfg=None):
+    """How long since the last brief was written, in hours.
+
+    The window the page offers as "since last briefing". Resolved here
+    rather than in the page so a scheduled or scripted run can ask for it
+    too, and so the answer comes from the briefs on disk rather than from
+    whatever list a page happens to be holding.
+
+    No previous brief means there is no "since", so it falls back to the
+    ordinary 24 hours. The result is clamped to the range
+    brief_query_from accepts: under six minutes there is nothing to report
+    on, and past a week the export is the wrong instrument.
+    """
+    newest = None
+    for b in list_briefs(cfg):
+        c = b.get("created")
+        if isinstance(c, (int, float)) and (newest is None or c > newest):
+            newest = c
+    if newest is None:
+        return SINCE_LAST_FALLBACK_H
+    return max(0.1, min(168.0, (time.time() - float(newest)) / 3600.0))
+
+
+def resolve_since_last(query):
+    """Turn `hours=last` in an export query into a concrete span.
+
+    The page's own controls are resolved in brief_query_from; this covers
+    a config whose export_query asks for the same thing, so a scheduled or
+    scripted run picks up where the previous brief stopped instead of
+    re-reading a fixed 24 hours and reporting the overlap twice.
+    """
+    if not query or "hours=last" not in query.lower():
+        return query
+    return re.sub(r"(?i)(?<![a-z_])hours=last(?![a-z0-9_])",
+                  "hours=%g" % round(hours_since_last_brief(), 3), query)
+
+
 def brief_query_from(params):
     """An export query string from the brief page's controls, or None.
 
@@ -6499,13 +6849,19 @@ def brief_query_from(params):
 
     raw = one("hours")
     if raw:
-        try:
-            hours = float(raw)
-        except ValueError:
-            raise ValueError("hours must be a number")
-        if not 0.1 <= hours <= 168:
-            raise ValueError("hours must be between 0.1 and 168")
-        parts.append("hours=%g" % hours)
+        if raw.lower() == "last":
+            # Resolved to a number here, so everything downstream -- the
+            # export, the saved record, the window printed on the brief --
+            # sees an ordinary span and needs no knowledge of the sentinel.
+            hours = hours_since_last_brief()
+        else:
+            try:
+                hours = float(raw)
+            except ValueError:
+                raise ValueError("hours must be a number")
+            if not 0.1 <= hours <= 168:
+                raise ValueError("hours must be between 0.1 and 168")
+        parts.append("hours=%g" % round(hours, 3))
 
     for name, lo, hi in (("min_quality", 0, 100), ("min_duration", 0, 600)):
         raw = one(name)
@@ -6780,9 +7136,19 @@ class BriefRunner:
             # --- the transmissions ---
             self._set(step="collecting transmissions")
             # Chosen on the page for this run, else the configured default.
+            # Recorded before the fallback: once query holds export_query,
+            # comparing the two can no longer tell where it came from, and
+            # resolving `hours=last` below would make them differ anyway.
+            from_page = bool(query)
             query = query or cfg["export_query"]
+            query = resolve_since_last(query)
             if "limit=" not in query:
-                query += "&limit=%d" % int(cfg["max_messages"])
+                # 0 or less means no cap. The parameter still goes on the
+                # query: left off entirely the export falls back to
+                # EXPORT_DEFAULT_LIMIT (5000), which is the same quiet
+                # truncation at a different number.
+                cap = int(cfg["max_messages"])
+                query += "&limit=%d" % (cap if cap > 0 else EXPORT_MAX_LIMIT)
             # The parser is three days better than it was and the brief has
             # never seen any of it. Added here rather than in the configured
             # export_query so an existing config does not have to be edited.
@@ -6887,16 +7253,36 @@ class BriefRunner:
                           "entirely)")
             template = template.replace("<<Vessel Name>>", vessel)
             offset = time.strftime("%z")
+            # The counts alone were not enough. The model was told
+            # "Messages: 1200 (of 2347 matching)" and still wrote
+            # "nothing was heard" about the window, because nothing said
+            # WHICH 1200 -- and the prompt asks for completeness. Rows come
+            # back newest first, so a truncated export is the tail of the
+            # window with the beginning missing.
+            short = ""
+            if export.get("truncated"):
+                covered = min((m.get("started_at") or "") for m in msgs) \
+                          if msgs else ""
+                short = (
+                    "TRUNCATED: these are the MOST RECENT %d of %d matching "
+                    "transmissions%s. The earlier part of the window was not "
+                    "supplied and you cannot see it. Do not state that "
+                    "anything was absent from the window, and say plainly "
+                    "in Background that the brief covers only part of it.\n"
+                    % (len(msgs), export.get("total") or len(msgs),
+                       (", the oldest beginning %s" % covered) if covered
+                       else ""))
             header = (
                 "\n\n--- RADIO TRAFFIC DATA ---\n"
                 "Vessel local time zone: UTC%s:%s (%s)\n"
                 "Window: %s\n"
                 "Messages: %d (of %d matching)\n"
+                "%s"
                 "Generated: %s\n\n"
                 % (offset[:3], offset[3:],
                    time.tzname[1 if time.localtime().tm_isdst > 0 else 0],
                    json.dumps(export.get("filters")), len(msgs),
-                   export.get("total", len(msgs)),
+                   export.get("total", len(msgs)), short,
                    datetime.now(timezone.utc).isoformat()))
             # Compact separators, not indent=1: pretty-printing this payload
             # spends a large fraction of the prompt on whitespace.
@@ -6940,10 +7326,10 @@ class BriefRunner:
                 "position": position,
                 "filters": export.get("filters"),
                 "query": query,
-                "query_source": "page" if query != cfg["export_query"]
-                                else "config",
+                "query_source": "page" if from_page else "config",
                 "messages": len(msgs),
                 "total": export.get("total"),
+                "truncated": bool(export.get("truncated")),
                 "elapsed_s": round(time.time() - self.status()["started"], 1),
                 "usage": price_brief(cfg, usage),
                 "base_url": site,
@@ -7327,7 +7713,7 @@ BRIEF_PAGE = r"""<!DOCTYPE html>
   <details class="filters" id="filters">
     <summary id="fsummary">Filters &mdash; loading&hellip;</summary>
     <div class="body">
-      <div class="flabel">Channels heard in the last 48 hours</div>
+      <div class="flabel" id="chanlabel">Channels heard &mdash; loading&hellip;</div>
       <div class="frow" id="chans"><span class="fnote">loading&hellip;</span></div>
 
       <div class="flabel">Look back</div>
@@ -7338,6 +7724,7 @@ BRIEF_PAGE = r"""<!DOCTYPE html>
           <option value="12">12 hours</option>
           <option value="24">24 hours</option>
           <option value="48">48 hours</option>
+          <option value="last">since last briefing</option>
         </select>
       </div>
 
@@ -7458,8 +7845,9 @@ function filterParams() {
   var p = [];
   // Every channel ticked is the same request as none ticked, so send nothing
   // and keep the query short enough to read.
-  if (picked.size && picked.size < chansLoaded.length) {
-    p.push("channel=" + encodeURIComponent(Array.from(picked).join(",")));
+  var sel = pickedLive();
+  if (sel.length && sel.length < chansLoaded.length) {
+    p.push("channel=" + encodeURIComponent(sel.join(",")));
   }
   p.push("hours=" + el("hours").value);
   var q = +el("minq").value, d = +el("mind").value;
@@ -7473,11 +7861,24 @@ function describeFilters() {
   chansLoaded.forEach(function (c) {
     if (picked.has(c.key)) { names.push(c.channel.split(" ")[0]); }
   });
-  var who = (!picked.size || picked.size === chansLoaded.length)
+  var sel = pickedLive();
+  var who = (!sel.length || sel.length === chansLoaded.length)
             ? "all channels" : names.join(", ");
   var h = el("hours").value;
-  el("fsummary").textContent = "Filters \u2014 " + who + ", last " +
-    h + (h === "1" ? " hour" : " hours") +
+  var when;
+  if (h === "last") {
+    // The server resolves the sentinel at run time; this is only so the
+    // line says roughly what is about to be asked for.
+    when = "since the last briefing";
+    if (lastBriefAt) {
+      var hrs = (Date.now() / 1000 - lastBriefAt) / 3600;
+      when += " (" + (hrs < 1 ? Math.round(hrs * 60) + " min"
+                              : hrs.toFixed(1) + " h") + ")";
+    }
+  } else {
+    when = "last " + h + (h === "1" ? " hour" : " hours");
+  }
+  el("fsummary").textContent = "Filters \u2014 " + who + ", " + when +
     ", readability " + fmtQ(+el("minq").value) +
     ", lasting " + fmtDur(+el("mind").value);
   el("minqv").textContent = fmtQ(+el("minq").value);
@@ -7485,11 +7886,34 @@ function describeFilters() {
   el("fquery").textContent = "/api/export?" + filterParams() + "&text=1";
 }
 
+// The heading over the channel boxes, which now states the window the
+// counts were taken over. It used to read "the last 48 hours" whatever
+// the Look back setting said, so the numbers beside each channel
+// described a window nobody had asked for.
+function fmtHours(h) {
+  if (h == null) { return ""; }
+  return h < 1 ? Math.round(h * 60) + " min" : h.toFixed(1) + " h";
+}
+
+function paintChanLabel() {
+  var h = el("hours").value, span;
+  if (h === "last") {
+    span = "since the last briefing"
+         + (chanHours == null ? "" : ", " + fmtHours(chanHours));
+  } else {
+    span = "in the last " + h + (h === "1" ? " hour" : " hours");
+  }
+  var msgs = chanTotal === 1 ? " message)" : " messages)";
+  el("chanlabel").textContent = "Channels heard " + span
+    + " (" + chanTotal.toLocaleString() + msgs;
+}
+
 function paintChannels() {
   var box = el("chans");
+  paintChanLabel();
   box.innerHTML = "";
   if (!chansLoaded.length) {
-    box.innerHTML = '<span class="fnote">nothing heard in the last 48 hours</span>';
+    box.innerHTML = '<span class="fnote">nothing matches these filters</span>';
     return;
   }
   chansLoaded.forEach(function (c) {
@@ -7512,9 +7936,21 @@ function paintChannels() {
   });
 }
 
-function applyDefaults() {
+// Split in two: the sliders and the span can be set before anything is
+// known about the channels, and the ticks can only be seeded once the
+// first answer has said which channels exist.
+function applyControls() {
   if (!defaults) { return; }
+  var h = String(defaults.hours || 24);
+  var opts = Array.prototype.map.call(el("hours").options, function (o) { return o.value; });
+  el("hours").value = opts.indexOf(h) !== -1 ? h : "24";
+  el("minq").value = defaults.min_quality || 0;
+  el("mind").value = defaults.min_duration || 0;
+}
+
+function seedPicked() {
   picked = new Set();
+  if (!defaults) { return; }
   // The configured channel list is written as keys (16, 22a); match it
   // against what is actually on the air rather than assuming both agree.
   var want = (defaults.channels || []).map(function (x) { return x.toLowerCase(); });
@@ -7523,32 +7959,80 @@ function applyDefaults() {
       picked.add(c.key);
     }
   });
-  var h = String(defaults.hours || 24);
-  var opts = Array.prototype.map.call(el("hours").options, function (o) { return o.value; });
-  el("hours").value = opts.indexOf(h) !== -1 ? h : "24";
-  el("minq").value = defaults.min_quality || 0;
-  el("mind").value = defaults.min_duration || 0;
-  paintChannels();
-  describeFilters();
+}
+
+// Reset to config: the button, and the first load.
+function applyDefaults() {
+  if (!defaults) { return; }
+  applyControls();
+  refreshChannels(true);
+}
+
+// The channels currently on screen that are ticked. picked is NOT pruned
+// when a channel drops out of the window -- narrow to an hour, lose a
+// quiet channel, widen again and the tick should still be there -- so
+// every reader has to intersect rather than trust its size.
+function pickedLive() {
+  return chansLoaded.map(function (c) { return c.key; })
+                    .filter(function (k) { return picked.has(k); });
+}
+
+// The counts follow the filters. A slider drags continuously, so the
+// request is debounced and stamped: a slow answer that has been
+// overtaken is dropped rather than painted over a newer one.
+var chanTotal = 0, chanHours = null, chanTimer = null, chanSeq = 0;
+
+function refreshChannels(seed) {
+  var mine = ++chanSeq;
+  var p = ["hours=" + encodeURIComponent(el("hours").value), "text=1"];
+  var q = +el("minq").value, d = +el("mind").value;
+  if (q > 0) { p.push("min_quality=" + q); }
+  if (d > 0) { p.push("min_duration=" + d); }
+  return fetch("/api/export/channels?" + p.join("&"))
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (mine !== chanSeq) { return; }
+      chansLoaded = res.channels || [];
+      chanTotal = res.total || 0;
+      chanHours = res.hours;
+      if (seed) { seedPicked(); }
+      paintChannels();
+      describeFilters();
+    })
+    .catch(function () {
+      if (mine !== chanSeq) { return; }
+      el("chans").innerHTML =
+        '<span class="fnote">could not reach the server</span>';
+    });
+}
+
+function refreshChannelsSoon() {
+  clearTimeout(chanTimer);
+  chanTimer = setTimeout(function () { refreshChannels(false); }, 300);
 }
 
 function loadFilters() {
-  Promise.all([
-    fetch("/api/brief/config").then(function (r) { return r.json(); }),
-    fetch("/api/export/channels?hours=48").then(function (r) { return r.json(); })
-  ]).then(function (res) {
-    defaults = res[0];
-    chansLoaded = res[1].channels || [];
-    applyDefaults();
-  }).catch(function () {
-    el("fsummary").textContent = "Filters \u2014 could not be loaded";
-    el("chans").innerHTML = '<span class="fnote">could not reach the server</span>';
-  });
+  fetch("/api/brief/config").then(function (r) { return r.json(); })
+    .then(function (d) {
+      defaults = d;
+      applyControls();
+      return refreshChannels(true);
+    })
+    .catch(function () {
+      el("fsummary").textContent = "Filters \u2014 could not be loaded";
+      el("chans").innerHTML = '<span class="fnote">could not reach the server</span>';
+    });
 }
 
 ["hours", "minq", "mind"].forEach(function (id) {
-  el(id).addEventListener("input", describeFilters);
-  el(id).addEventListener("change", describeFilters);
+  // describeFilters is instant so the line under the controls keeps up
+  // with the drag; the counts cost a query and wait for the drag to stop.
+  el(id).addEventListener("input", function () {
+    describeFilters(); refreshChannelsSoon();
+  });
+  el(id).addEventListener("change", function () {
+    describeFilters(); refreshChannelsSoon();
+  });
 });
 el("freset").addEventListener("click", applyDefaults);
 
@@ -7635,10 +8119,14 @@ function escapeHtml(s) {
   });
 }
 
+var lastBriefAt = null;     // newest brief's epoch, for the "since" label
+
 function refreshHistory() {
   fetch("/api/brief/list").then(function (r) { return r.json(); })
     .then(function (d) {
       var sel = el("history"), rows = d.briefs || [];
+      lastBriefAt = rows.length ? rows[0].created : null;
+      if (el("hours").value === "last") { describeFilters(); }
       sel.innerHTML = "";
       if (!rows.length) { sel.style.display = "none"; return; }
       sel.style.display = "";
@@ -8573,11 +9061,67 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
            # Served from this process, so /audio/<id> resolves
            # against our own origin and needs no host baked in.
            "audioBase": "", "home": "/", "pre": pre,
-           "tags": tags, "now": now, "hist": hist}
+           "tags": tags, "now": now, "hist": hist,
+           "distress": map_distress(w, cut_iso, own)}
     wm = map_watermarks(db_path)
     out["wm"] = wm
     if delta:
         out["delta"] = True
+    return out
+
+
+def map_distress(w, floor_iso, own=None):
+    """DSC distress calls that carry a position, for the map.
+
+    Only the ones that say WHERE. An alert or a relay with coordinates,
+    or an acknowledgement echoing them -- the same rule the log's
+    dscAlarm() applies, restated here because the map is served from a
+    different payload and cannot call into the page's script.
+
+    Sent whole on every payload rather than as a delta. There is a
+    handful of these in a fortnight -- ten on the busiest day this
+    receiver has seen -- so repeating the list costs nothing, and it
+    cannot be missed by a watermark that moved the wrong way.
+    """
+    out = []
+    try:
+        rows = w.execute(
+            "SELECT started_at, fmt, category, self_id, nature, lat, lon,"
+            "       utc, raw FROM dsc"
+            " WHERE ok = 1 AND lat IS NOT NULL AND lon IS NOT NULL"
+            "   AND lower(category) = 'distress' AND started_at >= ?"
+            " ORDER BY started_at", (floor_iso,)).fetchall()
+    except sqlite3.Error:
+        return out
+    for r in rows:
+        ts = _map_epoch(r["started_at"])
+        if ts is None:
+            continue
+        tc1 = None
+        try:
+            calls = (json.loads(r["raw"] or "{}").get("calls") or [])
+            if calls:
+                tc1 = ((calls[0].get("message") or {}).get("telecommand_1")
+                       or {}).get("symbol")
+        except (ValueError, AttributeError, TypeError):
+            pass
+        fmt = (r["fmt"] or "").lower()
+        if tc1 == 110:
+            kind = "acknowledgement"
+        elif tc1 == 112:
+            kind = "relay"
+        elif fmt == "distress":
+            kind = "alert"
+        else:
+            kind = "distress"
+        item = {"ts": ts, "lat": r["lat"], "lon": r["lon"],
+                "mmsi": r["self_id"], "kind": kind,
+                "nature": r["nature"], "utc": r["utc"],
+                "label": wk.format_position(r["lat"], r["lon"])}
+        if own:
+            item["nm"] = round(wk.haversine_nm(own["lat"], own["lon"],
+                                               r["lat"], r["lon"]), 1)
+        out.append(item)
     return out
 
 
@@ -8669,6 +9213,23 @@ MAP_PAGE = r"""<!DOCTYPE html>
  .m.call{z-index:2}
  .m.call.sel{z-index:3}
  .m.me{z-index:4}
+ /* A DSC distress position, above everything: it is the one mark on
+    this page that means someone is in trouble. The pulse fades with
+    age rather than switching off, so a mark that has been there two
+    hours still reads as present without shouting like a fresh one. */
+ .m.dis{z-index:5;width:16px;height:16px;border-radius:50%;
+   border:2px solid #0B1418;animation:dpulse 1.8s ease-out infinite}
+ .m.dis.d1{background:#D9342B;color:#D9342B}
+ .m.dis.d2{background:#E0A458;color:#E0A458}
+ .m.dis.d3{background:#8A9BA3;color:#8A9BA3}
+ @keyframes dpulse{
+   0%{box-shadow:0 0 0 0 currentColor}
+   70%{box-shadow:0 0 0 15px transparent}
+   100%{box-shadow:0 0 0 0 transparent}}
+ /* Someone who has asked for less movement still needs to see it;
+    the colour and the ring carry the meaning without the animation. */
+ @media (prefers-reduced-motion: reduce){
+   .m.dis{animation:none;box-shadow:0 0 0 5px currentColor}}
  .m.call{width:13px;height:13px;background:#FF9A33;border:2px solid #40230a}
  .m.call.sel{width:20px;height:20px;background:#FFC46B;
    border:3px solid #8a4a00;box-shadow:0 0 0 4px #FF9A3355}
@@ -10025,6 +10586,31 @@ function fleetLabel(d) {
 
 /* ---- marks -------------------------------------------------------- */
 let marks = [];
+// How long a DSC distress stays on the chart. Three hours, in three
+// hourly bands: red, amber, then grey before it goes.
+const DISTRESS_MAP_S = 3 * 3600;
+
+// The moment the map is showing. Null scrubT means the clock is live.
+const mapClock = () => (scrubT == null ? Date.now() / 1000 : scrubT);
+
+function disTip(x, age) {
+  const mins = age / 60;
+  const when = mins < 90 ? Math.round(mins) + ' min ago'
+                         : (age / 3600).toFixed(1) + ' h ago';
+  const kind = x.kind === 'alert' ? 'DSC DISTRESS ALERT'
+             : x.kind === 'relay' ? 'DSC distress relay'
+             : x.kind === 'acknowledgement'
+               ? 'DSC distress position (relayed by an acknowledgement)'
+               : 'DSC distress';
+  const bits = [esc(x.label)];
+  if (x.nm != null) { bits.push(x.nm + ' nm'); }
+  bits.push(when);
+  if (x.nature) { bits.push(esc(x.nature)); }
+  if (x.mmsi) { bits.push('from ' + esc(x.mmsi)); }
+  if (x.utc) { bits.push('utc ' + esc(x.utc)); }
+  return '<b>' + kind + '</b><br>' + bits.join(' &middot; ');
+}
+
 function buildMarks() {
   marksEl.innerHTML = ''; marks = [];
   const add = (lat, lon, cls, tipHtml, onClick) => {
@@ -10048,6 +10634,20 @@ function buildMarks() {
     marks.push({lat: lat, lon: lon, el: d});
     return d;
   };
+  // DSC distress positions, in both modes and whatever vessel is
+  // picked: this is not traffic to be filtered, it is the reason the
+  // channel is watched. They follow the timeline like everything else
+  // here -- a mark appears once the clock reaches the call and ages
+  // out three hours later -- so scrubbing back through an incident
+  // replays it instead of painting today's state over yesterday.
+  (DATA.distress || []).forEach(x => {
+    const age = mapClock() - x.ts;
+    if (age < 0 || age > DISTRESS_MAP_S) { return; }
+    add(x.lat, x.lon,
+        'dis ' + (age < 3600 ? 'd1' : age < 7200 ? 'd2' : 'd3'),
+        disTip(x, age), null);
+  });
+
   // Her transmissions belong on screen in either mode once she has
   // been picked.  Vessels mode opens as a fleet view, but choosing a
   // vessel makes it her view, and a track with no dots on it hides the
@@ -14853,7 +15453,12 @@ class Handler(BaseHTTPRequestHandler):
             payload = {
                 "channels": [c for v in q.get("channel", [])
                              for c in v.split(",") if c.strip()],
-                "hours": _one("hours", float, 24.0),
+                # Not through _one: float("last") raises and would hand the
+                # page a silent 24, so the configured default would never be
+                # the one the page opened on.
+                "hours": ("last"
+                          if (q.get("hours") or [""])[0].strip().lower() == "last"
+                          else _one("hours", float, 24.0)),
                 "min_quality": _one("min_quality", float, 0.0),
                 "min_duration": _one("min_duration", float, 0.0),
                 "vessel_name": (cfg.get("vessel_name") or "").strip(),
@@ -15155,6 +15760,23 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(payload).encode(), "application/json")
             return
 
+        if path == "/api/locate":
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            try:
+                mid = int(q.get("id", ["0"])[0])
+            except ValueError:
+                mid = 0
+            try:
+                info = self.data.locate(mid) if mid > 0 else None
+            except sqlite3.Error as e:
+                self._send(503, json.dumps({"error": str(e)}).encode(),
+                           "application/json")
+                return
+            payload = {"ok": True, "found": info is not None}
+            payload.update(info or {})
+            self._send(200, json.dumps(payload).encode(), "application/json")
+            return
+
         if path == "/api/messages":
             q = urllib.parse.parse_qs(self.path.partition("?")[2])
             try:
@@ -15204,15 +15826,35 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/export/channels":
             q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            raw = ((q.get("hours") or [""])[0] or "").strip()
             try:
-                hours = float((q.get("hours") or [0])[0] or 0)
+                # The brief page may ask with the same sentinel it uses
+                # everywhere else, so the counts describe the window the
+                # run would actually use.
+                hours = (hours_since_last_brief() if raw.lower() == "last"
+                         else float(raw or 0))
             except ValueError:
                 self._send(400, b'{"error":"hours must be a number"}',
                            "application/json")
                 return
+
+            def _num(name):
+                v = ((q.get(name) or [""])[0] or "").strip()
+                if v == "":
+                    return None
+                try:
+                    return float(v)
+                except ValueError:
+                    return None
+
             try:
-                payload = {"channels":
-                           self.data.export_channels(hours or None)}
+                chans = self.data.export_channels(
+                    hours or None, _num("min_quality"), _num("min_duration"),
+                    ((q.get("text") or ["0"])[0] or "0")
+                    not in ("0", "", "false", "no"))
+                payload = {"channels": chans,
+                           "total": sum(c["messages"] for c in chans),
+                           "hours": round(hours, 3) if hours else None}
             except sqlite3.Error as e:
                 self._send(503, json.dumps({"error": str(e)}).encode(),
                            "application/json")

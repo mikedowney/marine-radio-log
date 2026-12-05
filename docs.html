@@ -306,9 +306,18 @@ someone or keep it before it expires.</p>
 <table>
   <tr><th>Badge</th><th>Meaning</th></tr>
   <tr><td><span style="color:#C62828"><b>DISTRESS</b></span> in the header</td>
-      <td>Urgent traffic in the last thirty minutes. <strong>Tap it</strong>
-          and the page jumps straight to the message, even if your filters
-          would normally hide it.</td></tr>
+      <td>Urgent traffic recently. <strong>Tap it</strong> and the page
+          jumps straight to the message, even if your filters would normally
+          hide it &mdash; and even if it has aged out of the window you are
+          looking at, which the log widens to reach it.
+          <p>Two spans, because the two kinds of evidence are not comparable.
+          A DSC distress holds the chip for <strong>three hours</strong>: the
+          radio either said distress or it did not. Voice holds it for
+          <strong>thirty minutes</strong>, because that is a guess made from
+          the words in a transcript, and "disabled", "assistance" and
+          "emergency" are ordinary Coast Guard traffic &mdash; at three hours
+          it would be lit most of the day and would stop meaning
+          anything.</p></td></tr>
   <tr><td>A teal chip naming a vessel</td>
       <td>One of your <a href="#favourites">favourites</a> is close by and
           under way, with her range and speed. It appears on its own when she
@@ -318,6 +327,34 @@ someone or keep it before it expires.</p>
           <em>not</em> mean the text is wrong and it does not mean there is an
           emergency &mdash; it means play the audio rather than trusting what
           is written.</td></tr>
+  <tr><td><span style="color:#C62828"><b>&#9888; DSC distress alert</b></span>
+          on a Ch70 row</td>
+      <td>A vessel is declaring an emergency. This is the real thing, and the
+          only Ch70 line that means someone is in trouble right now.</td></tr>
+  <tr><td><span style="color:#C62828"><b>&#9888; DSC distress relay</b></span></td>
+      <td>A station is passing on someone else's distress, often because it
+          may be the only one that heard it. Treat it as an alert.</td></tr>
+  <tr><td><b>DSC &mdash; distress acknowledgement (not an alert)</b></td>
+      <td>A station is <em>answering</em> a distress alert &mdash; normally
+          the Coast Guard, confirming they have it. Nobody is declaring an
+          emergency in this message, so it is shown in the ordinary colour
+          with no warning mark: during a real incident there will be several
+          of these and badging them as alerts would bury the one that
+          matters. Where it can, the line says whose distress is being
+          answered; "for a station it does not identify" means the original
+          alert carried no usable MMSI, which is what happens when a set
+          transmits with no identity programmed.</td></tr>
+  <tr><td><span style="color:#C62828"><b>&#9888; DSC distress position
+          relayed by an acknowledgement</b></span></td>
+      <td>An acknowledgement that carries the <em>position</em> of the vessel
+          in distress. This one is red, because it is the message that says
+          where to look &mdash; and when an alert is too far off for you to
+          receive directly, an acknowledgement from a nearer station may be
+          the only place that position ever reaches you. It comes with a map
+          pin and the range from the boat, the same as a position read out
+          loud. On 5&nbsp;December an alert off Avalon was never received
+          here at all; six acknowledgements carried its position for nine
+          minutes.</td></tr>
   <tr><td>A map pin</td>
       <td>A position was read out. Tap it to open the location in a map. The
           number beside it is how far away that is from the boat.</td></tr>
@@ -331,6 +368,13 @@ someone or keep it before it expires.</p>
       <td>Green means the page is talking to the receiver. If it fades, the
           connection has dropped and what you are reading may be stale.</td></tr>
 </table>
+
+<figure><img src="docs/dsc_distress.jpg" loading="lazy" alt="The log during a DSC distress: red Ch70 rows reading distress position relayed by an acknowledgement, each with the position, the range and a map pin, interleaved with the Coast Guard's voice traffic on Channel 16.">
+<figcaption>A real distress, 5&nbsp;December. The red Ch70 rows are
+acknowledgements carrying the casualty's position &mdash; the alert itself was
+never received here &mdash; each with its range and a map pin, interleaved
+with the Coast Guard working the incident on Channel&nbsp;16. The chip at the
+top of the page is still lit an hour and twenty minutes later.</figcaption></figure>
 
 <div class="note">
   <b>A map pin with "hemisphere assumed"</b>
@@ -363,10 +407,19 @@ same log.</p>
   <tr><td><b>Quality</b> slider</td>
       <td>Hides messages below a clarity threshold. Dragging it to about 60%
           removes most of the noise and keeps most of the speech. At 0 you see
-          everything.</td></tr>
+          everything. <em>Ch70 is exempt</em> &mdash; see below.</td></tr>
   <tr><td><b>Length</b> slider</td>
       <td>Hides transmissions shorter than the chosen number of seconds. Good
-          for clearing out squelch clicks and keyed microphones.</td></tr>
+          for clearing out squelch clicks and keyed microphones.
+          <em>Ch70 is exempt</em> &mdash; see below.</td></tr>
+  <tr><td>Why Ch70 ignores both</td>
+      <td>A DSC burst is a second or two of data, and its readability figure
+          is measured on data rather than speech, so it scores in the forties
+          and fifties however perfect the decode. Both sliders are meaningless
+          there, and the length one was doing real harm: at 1.5&nbsp;s it was
+          hiding six of the ten acknowledgements in the 5&nbsp;December
+          incident, including every one that carried the casualty's position.
+          Ch70 rows now ignore both and are always listed.</td></tr>
   <tr><td><b>Hide No Speech</b></td>
       <td>Hides rows where nothing intelligible was found. The recording is
           still there; it is only hidden from the list.</td></tr>
@@ -385,7 +438,15 @@ same log.</p>
           transcript down whatever link you are on; for older traffic use
           <a href="#finding">Search</a>, which is built for it. Unlike the
           sliders beside it, this one asks the receiver for more; the others
-          only hide what has already arrived.</td></tr>
+          only hide what has already arrived.
+          <p>You do not have to set it to follow a link. A link that names one
+          message &mdash; a <b>Clip</b> in the AI brief, a result from Search,
+          the distress or favourite badge in the header &mdash; widens the
+          window for you when the message it names falls outside the one you
+          are on, to the shortest span that reaches it, and says so in a line
+          above the first row. If the message is older than two days it cannot
+          be shown in the log at all; the note says when it was and offers the
+          exchange around it instead.</p></td></tr>
   <tr><td><b>AutoPlay</b></td>
       <td>Plays each new message as it arrives. It respects your filters, so
           a muted channel stays silent.</td></tr>
@@ -525,6 +586,26 @@ reading the log from somewhere other than the boat.</p>
 <figure class="phone"><img src="docs/map_here.jpg" loading="lazy" alt="The map on a phone with the blue you-are-here dot placed and a selected vessel giving her distance from it.">
 <figcaption>The map on a phone after pressing &#9678;. The selected vessel's
 distance is measured from the phone.</figcaption></figure>
+
+<h3 id="mapdistress">A distress on the chart</h3>
+
+<p>A DSC distress that carries a position is drawn on the map as a pulsing
+circle, above everything else on the chart. It is coloured by age:
+<strong>red</strong> under an hour old, <strong>amber</strong> from one to
+two hours, <strong>grey</strong> from two to three, and after three hours it
+comes off. Hovering gives you the position, the range from the boat, how long
+ago it was, the nature of the distress and who sent it.</p>
+
+<p>It follows the timeline like everything else here. Scrub back and the mark
+appears at the moment the call was made and ages from there, so replaying an
+incident shows it unfolding rather than painting the present over the past.
+The mode and vessel filters do not touch it: this is not traffic to be
+narrowed down, it is the reason the channel is listened to.</p>
+
+<figure><img src="docs/map_distress.jpg" loading="lazy" alt="The chart with a distress mark off Avalon Harbour on Catalina, hovered to show the position, the range, the age and the sender.">
+<figcaption>The same incident on the chart: the mark sits off Avalon Harbour,
+twenty-three miles from the boat, with the tooltip giving the position, the
+range, how long ago and who sent it.</figcaption></figure>
 
 <h3 id="marks">What a mark tells you</h3>
 
@@ -959,6 +1040,32 @@ have seen it.</p>
 
 <figure><img src="docs/ai_brief.jpg" loading="lazy" alt="The brief as it appears in the browser: a decision section first, then the traffic it came from.">
 <figcaption>The brief as it appears in the browser: what to do first, then the traffic it was drawn from.</figcaption></figure>
+
+<h3 id="briefwindow">Choosing what it reads</h3>
+
+<p><b>Filters</b> at the top of the page sets what goes to the model. <b>Look
+back</b> offers the usual spans and <b>since last briefing</b>, which is the
+default: it works out the gap from the previous brief on disk, so consecutive
+briefs do not re-read the same traffic and report it twice.</p>
+
+<p>The heading over the channel boxes states the window and the total &mdash;
+<em>Channels heard in the last 12 hours (456 messages)</em> &mdash; and every
+count beside a channel moves with the look back and the two sliders. Those
+numbers are what the brief would actually read, so you can size a run before
+spending anything on it. The figures matter: a busy day runs to a few thousand
+transmissions, and the cost scales with them.</p>
+
+<figure><img src="docs/brief_filters.jpg" loading="lazy" alt="The brief's filter panel: the heading states the window and the total, and every channel box carries its own count for the current settings.">
+<figcaption>The filter panel. The heading states the window and the total, and
+every channel count moves with the look back and the two sliders &mdash; so
+you can see what a run would read before starting it.</figcaption></figure>
+
+<p>There is no longer a cap on how many it reads. There used to be one of
+1200, applied silently, and because the newest messages are taken first a busy
+day handed the model the most recent 1200 of some 2300 and left the earlier
+half of a "last 24 hours" brief unexamined. If a cap is ever reintroduced the
+brief now says so, and is told not to claim anything was absent from a window
+it only partly saw.</p>
 
 <p>It is also the one feature that needs the internet. Everything else here
 works at anchor with no connectivity at all.</p>

@@ -3463,6 +3463,133 @@ a voice call proposes.</p>
 to and how urgent it claimed to be, neither of which says what it was for.
 About nine in ten bursts here are radio tests.</p>
 
+<h4 id="dscdistress">Alert, relay, acknowledgement</h4>
+
+<p>All three carry category <code>distress</code>, and until 5&nbsp;December
+the line tested the category first and stopped there, so all three printed
+<code>&#9888; DSC distress</code>. The <code>tc1 === '110'</code> branch
+existed but was unreachable for exactly the calls it was written for. The
+effect was a watchkeeper that raised the same alarm for the Coast Guard
+answering an alert as for a vessel declaring one &mdash; and during a real
+incident the acknowledgements outnumber the alert.</p>
+
+<p>What separates them is <strong>the format specifier, not the
+telecommand</strong>. A distress alert is format 112 <code>distress</code>
+and carries no telecommand at all; an acknowledgement and a relay are both
+format 116 <code>all_ships</code> and are told apart by theirs, 110 and 112.
+Keying off a missing telecommand would therefore have stopped calling real
+alerts alerts.</p>
+
+<table>
+  <tr><th>Call</th><th>Format</th><th>tc1</th><th>Line</th></tr>
+  <tr><td>Distress alert</td><td><code>distress</code></td><td>none</td>
+      <td><code>&#9888; DSC distress alert</code>, loud</td></tr>
+  <tr><td>Distress relay</td><td><code>all_ships</code></td><td>112</td>
+      <td><code>&#9888; DSC distress relay</code>, loud &mdash; a distress
+          being passed on, sometimes by the only station that heard it</td></tr>
+  <tr><td>Distress acknowledgement</td><td><code>all_ships</code></td><td>110</td>
+      <td><code>DSC &mdash; distress acknowledgement (not an alert)</code>,
+          quiet</td></tr>
+</table>
+
+<p>An acknowledgement and a relay both carry the distressed station's MMSI,
+which is pulled from the stored decoder JSON as <code>dmmsi</code> alongside
+<code>tc1</code> &mdash; no schema change, since <code>raw</code> already
+holds the decoder's output verbatim. All zeros is what an acknowledgement
+echoes when the alert it answers carried no usable identity, so the line says
+<em>for a station it does not identify</em> rather than printing
+<code>000000000</code>, which reads like a real MMSI.</p>
+
+<div class="warn-box">
+  <b>Without JSON1</b>
+  <p><code>dsc_select()</code> drops the <code>json_extract</code> columns on
+  a SQLite built without JSON1, and an all-ships distress call with no
+  telecommand to read could be either an acknowledgement or an alert. There
+  the line falls back to the bare <code>&#9888; DSC distress</code> rather
+  than asserting one of them. Fewer words beats a wrong word on this
+  particular line.</p>
+</div>
+
+<h4 id="dscalarm">One definition of an alarm</h4>
+
+<p><code>dscAlarm(d)</code> is the single test, used for the words, the
+colour of the text, the colour of the row and the header chip, so the four
+cannot drift apart. It is true for an alert, a relay, an urgency call, a
+distress whose telecommand could not be read &mdash; and for an
+<strong>acknowledgement that carries a position</strong>.</p>
+
+<p>That last case is the operational one. An acknowledgement is not an
+emergency in itself, but one echoing the casualty's coordinates is the message
+that says where to look, and when the alert is too distant to receive directly
+it may be the only place that position arrives. On 5&nbsp;December the alert
+off Avalon never reached this receiver; six acknowledgements carried its
+position, 23&nbsp;nm out, for nine minutes. An acknowledgement with no
+position stays quiet.</p>
+
+<p>The position itself goes through <code>dsc_position()</code>, which shapes
+it exactly like a coordinate parsed out of speech &mdash; label, URL, range,
+a map URL framed to show both &mdash; and appends it to the row's
+<code>pos</code> list, so the pin, the range tag and the export block take it
+without knowing where it came from. One deliberate difference: a spoken
+position is dropped beyond <code>max_nm</code> and this one never is. A
+distress twenty miles off is the one you most need to see.</p>
+
+<h4 id="dscchip">Two chip windows</h4>
+
+<p><code>flagged()</code> matches distress wording in a transcript and a Ch70
+row has none, so until 5&nbsp;December a DSC distress could not raise the
+header chip at all: it coloured a row and waited to be scrolled past.
+<code>drawDistress()</code> now accepts a row on <code>flagged()</code>
+<em>or</em> <code>dscAlarm()</code>, with the window chosen per row:</p>
+
+<table>
+  <tr><th>Source</th><th>Window</th><th>Why</th></tr>
+  <tr><td>DSC</td><td><code>DSC_DISTRESS_WINDOW_S</code>, 3 h</td>
+      <td>A protocol field. It said distress or it did not.</td></tr>
+  <tr><td>Voice</td><td><code>DISTRESS_WINDOW_S</code>, 30 min</td>
+      <td>A keyword guess over a transcript. "disabled", "assistance" and
+          "emergency" are routine traffic here; at three hours the chip
+          would be lit most of the day and would stop meaning
+          anything.</td></tr>
+</table>
+
+<h4 id="dscfilters">Why Ch70 ignores the sliders</h4>
+
+<p>The quality and length sliders are built for speech. A DSC burst is one to
+two seconds of FFSK and its <code>quality</code> is a spectral-flatness
+reading taken of data, so it scores in the forties and fifties on a flawless
+decode. <code>applyFilters()</code> exempts any row with a <code>dsc</code>
+payload or a Ch70 channel from both.</p>
+
+<p>This was not cosmetic. At a 1.5&nbsp;s length filter &mdash; an ordinary
+setting for clearing squelch clicks &mdash; six of the ten acknowledgements on
+5&nbsp;December were hidden, including every one that carried the casualty's
+position. The operator had the information and could not see it. Show All and
+the tagged-only toggle are unchanged.</p>
+
+<h4 id="mapdistress">The distress layer on the map</h4>
+
+<p><code>map_distress()</code> adds a <code>distress</code> array to the map
+payload: every <code>dsc</code> row of category distress that has a position,
+classified alert / relay / acknowledgement by the same format-and-telecommand
+rule, with the range from the boat computed server-side. It is sent whole on
+every payload rather than as a delta &mdash; a handful of rows in a fortnight,
+ten on the busiest day this receiver has seen &mdash; so it costs nothing to
+repeat and cannot be dropped by a watermark that moved the wrong way.</p>
+
+<p>The marker is a pulsing circle at <code>z-index 5</code>, above own
+position, coloured in hourly bands over <code>DISTRESS_MAP_S</code> (3 h):
+red, amber, grey, then gone. Under <code>prefers-reduced-motion</code> the
+animation is replaced by a solid ring, since the colour and the position
+carry the meaning and only the movement is optional.</p>
+
+<p>It follows the timeline. <code>mapClock()</code> returns
+<code>scrubT</code> when the clock is parked and wall time when it is live, so
+a mark appears when the clock reaches the call and ages from there &mdash;
+scrubbing back replays an incident rather than painting the present over the
+past. It ignores the mode and vessel filters: this is not traffic to be
+narrowed, it is the reason the channel is watched.</p>
+
 <p>MMSIs beginning <code>00</code> are coast stations and AIS will never name
 one, so the Rescue&nbsp;21 sector numbers are built into the page.
 <code>003669999</code> reaches all USCG stations and is the automated test
@@ -3495,6 +3622,74 @@ the true size of the window on a full load only, so the header can read
 <code>4600 of 7000</code> if a cap ever did bind instead of reporting the cap
 as a count &mdash; which is what it did when the page size was 1500 and a
 24-hour window held 2000 messages.</p>
+
+<h4 id="briefcounts">The brief's channel counts</h4>
+
+<p><code>/api/export/channels</code> takes <code>hours</code> (including the
+<code>last</code> sentinel), <code>min_quality</code>, <code>min_duration</code>
+and <code>text</code>, and returns a per-channel count plus a total. The
+clauses are the ones <code>export()</code> itself uses &mdash; NULL passing on
+both numbers, the transcript trimmed before it is tested &mdash; so the number
+beside a channel is the number of messages the brief would actually read. A
+count arrived at a different way would be a different number, and the point of
+showing it is to size a run before paying for it.</p>
+
+<p>The page refetches on every filter change, debounced 300&nbsp;ms, because a
+slider fires <code>input</code> continuously: eleven steps of a drag produce
+one query. Each request is stamped with a sequence number and a reply that has
+been overtaken is discarded rather than painted over newer numbers.
+<code>picked</code> is deliberately not pruned when a channel falls out of the
+window &mdash; narrow to an hour, lose a quiet channel, widen again and the
+tick should still be there &mdash; so every reader intersects it with the
+channels on screen instead of trusting its size.</p>
+
+<h4 id="locate">Following a link into a window that does not hold it</h4>
+
+<p>A <code>/#m&lt;id&gt;</code> link can name a message the page is not
+showing. The brief writes one per clip and briefs are kept for a month, while
+the log opens on twelve hours &mdash; so the common case is a link that points
+outside the window within a day of being written. Until 3&nbsp;December
+<code>focusFromHash()</code> returned at <code>if (!msgs.some(...)) return;</code>
+and the link landed on an ordinary log page with nothing said about it.</p>
+
+<p>The window is resolved from the message rather than carried in the link. A
+link that encoded its own span would be correct when it was written and wrong
+a day later, and these links are shared and kept. So when the id is not among
+the rows the page holds, the page asks
+<code>/api/locate?id=&lt;id&gt;</code>, which answers with the message's
+<code>started</code>, the smallest <code>span</code> in <code>LOG_SPANS</code>
+that would reach it, and its <code>hid</code> if history has one:</p>
+
+<pre><code>{"ok": true, "found": true, "id": 72629, "hid": null,
+ "started": 1796238766.4, "need_hours": 20.003, "span": 24, "audio": true}</code></pre>
+
+<p>Three outcomes. A <code>span</code> wider than the current one widens the
+page &mdash; <code>winSel</code> moves with it, so the control still states
+what is being shown &mdash; and a line above the log says what was done and
+when the message was. A null <code>span</code> means older than 48&nbsp;hours,
+which the log will not serve at any setting: the note hands off to
+<a href="#context">/context</a> when a <code>hid</code> exists, and to
+<a href="#searchpage">Search</a> when it does not. <code>found: false</code>
+means the row is gone entirely.</p>
+
+<p>A null <code>hid</code> is not an error. A row enters <code>history</code>
+when its recording is pruned, so anything recent enough to still have audio
+has no history row yet &mdash; which is why the hand-off checks rather than
+assumes.</p>
+
+<p>Two details worth keeping. The resolve is guarded by a <code>located</code>
+set, so one arrival costs one request however many times the three-second poll
+calls <code>maybeJump()</code> afterwards. And <code>focusFromHash()</code> no
+longer returns early on an empty <code>msgs</code>: every caller runs after a
+poll has answered or from a header badge, so an empty list means the window is
+empty rather than unloaded &mdash; which at a quiet berth overnight is the
+normal state, and precisely when a link to yesterday needs resolving instead
+of dropping.</p>
+
+<p>This mirrors <code>scrubTo()</code> on the map, which has widened its own
+window to reach a timestamp since the timeline was built, for the reason its
+comment gives: clamping would show a different moment than the one asked for
+and say nothing about having done so.</p>
 
 <div class="warn-box">
   <b>What this replaced</b>
