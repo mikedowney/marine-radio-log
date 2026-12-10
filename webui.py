@@ -11231,7 +11231,7 @@ function clearScrub() {
   // The time-anchored panel belongs to the scrub, not to the page.
   // Dropping the clock returns to the live tail rather than to a
   // blank invitation: coming back to "now" should show now.
-  if (!sel && ctxSlice.b) { showLiveTail(); }
+  if (ctxSlice.b) { if (sel) { showContext(); } else { showLiveTail(); } }
   if (tipEl.classList.contains('scrub')) { hideTip(); }
   tlab.innerHTML = '<span class="dim">drag to scrub &middot; now</span>';
 }
@@ -11353,7 +11353,7 @@ tl.addEventListener('input', () => {
     maybeStills();
     maybeWhales();
   }
-  if (!sel) { showTimeContext(false); }
+  showTimeContext(false);
   if (scrubPend) { return; }
   scrubPend = true;
   requestAnimationFrame(() => {
@@ -11420,7 +11420,7 @@ function scrubTo(ts) {
   // fleet straight away rather than through the 120 ms rest the
   // slider needs, and force the panel to re-anchor.
   if (mode === 'vessels') { clearTimeout(fleetTimer); loadFleetAt(scrubT); }
-  if (!sel) { showTimeContext(true); }
+  showTimeContext(true);
   drawScrub(viewport());
   scrubLog();
   return true;
@@ -11585,7 +11585,7 @@ function playStep(gen) {
   tl.value = Math.round(((scrubT - tlLo()) / (winHi() - tlLo())) * +tl.max);
   tlabSet();
   drawScrub(viewport());
-  if (!sel) { showTimeContext(false); }
+  showTimeContext(false);
   scrubLog();
 
   const again = () => {
@@ -11817,7 +11817,7 @@ function fillChannels() {
    the three views is on screen. */
 function refreshCtx() {
   if (ctxCh === CTX_NONE) { showEmptyCtx('no messages'); return; }
-  if (sel) { showContext(); }
+  if (sel && scrubT == null) { showContext(); }
   else if (scrubT != null) { showTimeContext(true); }
   else if (ctxCh === CTX_VESSEL && vessel === null) {
     showEmptyCtx(ctxWhat());
@@ -11968,7 +11968,7 @@ function showTimeContext(force) {
   document.getElementById('logsub').innerHTML =
     'at ' + esc(stamp(scrubT)) + ' &middot; ' + esc(ctxWhat())
     + ' &middot; ' + ctxCount(rows, i);
-  renderCtx(rows, i, ctxMixed(), null);
+  renderCtx(rows, i, ctxMixed(), sel);
 }
 
 /* Put the panel back to the invitation it starts with. */
@@ -12978,6 +12978,12 @@ function preselect() {
   wantTrack(true);
   select(t);
   refit();
+  // A link carries a moment, not only a message. Leaving the clock on
+  // "now" put the fleet and the tracks in the present while the panel
+  // sat in the past, which read as the map ignoring the link. The
+  // panel keeps its hit marker: the anchor lands on the linked row
+  // itself, because the tag's own ts is what the clock is set to.
+  scrubTo(t.ts);
 }
 
 /* ---- phone: folding bar, draggable split ---------------------------

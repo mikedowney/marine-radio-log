@@ -474,6 +474,18 @@ lost:
 `--dry-run` reports the decision and changes nothing. Set `WATCHKEEPER_USER` —
 under cron as root there is no login name for the script to infer.
 
+The restart is not a plain `systemctl restart`. It stops the unit, waits six
+seconds, resets the SDR over USB (`USBDEVFS_RESET`) and starts the unit again,
+because a plain restart can race the dongle's USB endpoint and leave `rtl_sdr`
+running, tuned and receiving nothing — no error, no exit, nothing in the log.
+That happened once, at the stroke of a recycle, and the radio sat deaf for
+nearly seven hours. Ninety seconds after the start the script reads `rtl_sdr`'s
+CPU time from `/proc`; a wedged process has used none. If it has used none, the
+script resets the dongle a second time, and if the radio is still dead it says
+so in the log and leaves it for a person. The dongle is found by its USB ID,
+`0bda:2838` (the RTL-SDR Blog V4); change `SDR_VID_PID` in the script for a
+different one.
+
 ---
 
 ## Configuring it for where you are
@@ -779,6 +791,13 @@ changes to the at-rest marker and stays on the chart, rather than vanishing as
 though she had left the area. Positions for a scrubbed moment are computed
 server-side, because the alternative — shipping every track to the browser — is
 890 KB a day for no benefit.
+
+A link that carries a moment sets the clock to it. Opening a link to a message
+puts the timeline, and so the fleet and the tracks, at the time of that message,
+as the **Sync Time** button does, instead of leaving the chart in the present
+while the panel sits in the past. The linked message keeps its marker. Drag the
+timeline away and the clock wins over the pinned message; clearing the scrub
+pins it again.
 
 Selecting a vessel draws her track, coloured by speed, with gaps in reception
 drawn dashed rather than joined up as legs she did not sail.

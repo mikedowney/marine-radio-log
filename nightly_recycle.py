@@ -25,6 +25,10 @@ transcriptions on startup -- so a restart between transmissions costs
 nothing but the dead air. (It used to live on tmpfs, which survived a
 service restart but not a reboot.)
 
+The restart goes through cycle_unit(), not `systemctl restart`: the plain
+restart races the SDR's USB endpoint and can leave rtl_sdr alive, tuned
+and permanently deaf.  See cycle_unit() for the detail.
+
 --dry-run reports the decision and changes nothing.
 """
 import argparse, getpass, os, sqlite3, subprocess, sys, time
@@ -105,6 +109,101 @@ def db_state(idle_s):
     except sqlite3.Error as exc:
         log("database unreadable (%s) -- not restarting" % exc)
         return -1.0, -1
+
+
+SDR_VID_PID = "0bda:2838"          # RTL-SDR Blog V4
+SETTLE_S = 6.0                     # let the USB endpoint go before resetting
+SAMPLE_CHECK_S = 90.0              # rtl_sdr only starts after the ~35 s model load
+
+
+def usb_device_path(vid_pid=SDR_VID_PID):
+    """/dev/bus/usb/BBB/DDD for the SDR, or None if lsusb does not see it."""
+    try:
+        out = subprocess.run(["lsusb"], capture_output=True, text=True).stdout
+    except Exception:                                    # noqa: BLE001
+        return None
+    for line in out.splitlines():
+        if vid_pid in line.lower():
+            f = line.split()
+            if len(f) >= 4:
+                return "/dev/bus/usb/%s/%s" % (f[1], f[3][:3])
+    return None
+
+
+def usb_reset():
+    """USBDEVFS_RESET the SDR.  True if the ioctl went through."""
+    path = usb_device_path()
+    if not path:
+        log("USB reset skipped: %s not present in lsusb" % SDR_VID_PID)
+        return False
+    try:
+        import fcntl
+        with open(path, "wb") as fh:
+            fcntl.ioctl(fh, 0x5514, 0)                   # USBDEVFS_RESET
+        log("USB reset issued on %s" % path)
+        return True
+    except Exception as exc:                             # noqa: BLE001
+        log("USB reset FAILED on %s (%s)" % (path, exc))
+        return False
+
+
+def sdr_cpu_seconds():
+    """Cumulative CPU seconds of the rtl_sdr child, or None if not running.
+
+    This is the only honest test that samples are flowing.  A wedged
+    rtl_sdr is alive, tuned, and consuming no CPU whatsoever.
+    """
+    try:
+        pid = subprocess.run(["pgrep", "-x", "rtl_sdr"],
+                             capture_output=True, text=True).stdout.split()
+        if not pid:
+            return None
+        with open("/proc/%s/stat" % pid[0]) as fh:
+            f = fh.read().rsplit(")", 1)[1].split()
+        return (float(f[11]) + float(f[12])) / os.sysconf("SC_CLK_TCK")
+    except Exception:                                    # noqa: BLE001
+        return None
+
+
+def _stop_reset_start():
+    subprocess.run(["systemctl", "stop", UNIT], capture_output=True, text=True)
+    time.sleep(SETTLE_S)
+    usb_reset()
+    time.sleep(2.0)
+    return subprocess.run(["systemctl", "start", UNIT],
+                          capture_output=True, text=True)
+
+
+def cycle_unit():
+    """Stop, reset the SDR, start -- then confirm samples are actually flowing.
+
+    Returns (returncode, stderr) so the caller reports failures as before.
+    """
+    r = _stop_reset_start()
+    if r.returncode != 0:
+        return r.returncode, r.stderr.strip()[:200]
+
+    time.sleep(SAMPLE_CHECK_S)
+    cpu = sdr_cpu_seconds()
+    if cpu is not None and cpu > 0.0:
+        log("rtl_sdr healthy: %.1f s CPU %.0f s after start"
+            % (cpu, SAMPLE_CHECK_S))
+        return 0, ""
+
+    log("WARNING rtl_sdr %s after %.0f s -- resetting a second time"
+        % ("not running" if cpu is None else "wedged at 0 s CPU",
+           SAMPLE_CHECK_S))
+    r = _stop_reset_start()
+    if r.returncode != 0:
+        return r.returncode, r.stderr.strip()[:200]
+    time.sleep(SAMPLE_CHECK_S)
+    cpu = sdr_cpu_seconds()
+    if cpu is None or cpu <= 0.0:
+        log("WARNING rtl_sdr STILL %s -- the radio is deaf, needs a human"
+            % ("not running" if cpu is None else "wedged"))
+    else:
+        log("recovered on second reset: %.1f s CPU" % cpu)
+    return 0, ""
 
 
 def main():
@@ -191,10 +290,9 @@ def main():
     log("restarting %s  [%s, quiet %.0f s%s]"
         % (UNIT, state, age if age is not None else -1,
            "; under pressure: " + ", ".join(pressure) if pressure else ""))
-    r = subprocess.run(["systemctl", "restart", UNIT], capture_output=True,
-                       text=True)
-    if r.returncode != 0:
-        log("restart FAILED rc=%d %s" % (r.returncode, r.stderr.strip()[:200]))
+    rc, err = cycle_unit()
+    if rc != 0:
+        log("restart FAILED rc=%d %s" % (rc, err))
         return
     try:                                  # only after a restart succeeds
         os.makedirs(os.path.dirname(a.stamp), exist_ok=True)
