@@ -5080,11 +5080,11 @@ then <code>sudo systemctl daemon-reload</code> and restart the service.</p>
 <h3>Deployment</h3>
 <pre><code>scp watchkeeper.py pi@raspberrypi.local:/home/pi/</code></pre>
 <p>If the Pi is on a boat, it will move between networks and its LAN address
-will change with each one. Putting it on a <a
-href="https://tailscale.com/">Tailscale</a> tailnet gives it a name that works
+will change with each one. Putting it on a
+Tailscale tailnet gives it a name that works
 from anywhere, including over cellular, without opening anything to the
 internet:</p>
-<pre><code>scp watchkeeper.py pi@&lt;host&gt;.&lt;tailnet&gt;.ts.net:/home/pi/</code></pre>
+<pre><code>scp watchkeeper.py pi@&lt;name-on-your-tailnet&gt;:/home/pi/</code></pre>
 <p>The web interface then follows at the same name on port 8080.</p>
 
 <!-- ========================================================= -->
