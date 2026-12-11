@@ -3345,6 +3345,22 @@ message was tagged without a position it has no dot, and the page says so
 while still filtering to the vessel, rather than silently showing
 everything.</p>
 
+<p><code>/map?t=&amp;ch=</code>, with no <code>mmsi</code>, is the map icon beside
+a duration on the log, search and context pages. It asks for the geography around
+a message rather than for a vessel, so <code>preselect()</code> takes it before
+the tag lookup: the side list is set to that channel, <code>scrubTo()</code>
+widens the window to reach the time and moves the clock, and nothing is selected
+&mdash; even when the message is tagged, since choosing the vessel is what the
+chip is for. A time older than the map holds gets a note instead of a silent
+fall back to now.</p>
+
+<p>The icon is one helper, <code>mapLink()</code>, wired into all three pages
+from a single definition so the wording and the cutoff cannot differ between
+them. The cutoff is <code>MAP_MAX_HOURS</code>, passed in at import, not a number
+of its own: widen or narrow the map and the icon follows. Inside the log's rows,
+which play on click and on Enter, the link stops both gestures reaching the row.
+It opens in a new tab so the log keeps its place.</p>
+
 <h4>Measuring</h4>
 
 <p><b>Measure</b> is a pointer tool and is hidden at phone width: it measures

@@ -3357,6 +3357,7 @@ PAGE = r"""<!DOCTYPE html>
   }
   .row.old .age { color: var(--dim); }
   .meta { font-size: 11.5px; color: var(--dimmer); font-variant-numeric: tabular-nums; }
+  /*__MAPLINK_CSS__*/
 
   .chan { font-size: 12.5px; color: var(--dim); margin-bottom: 2px; }
   /* Signal quality sits with the channel name because the two answer one question
@@ -4172,6 +4173,7 @@ function ago(sec) {
 // speech. Distress and urgency are called out, because that is the
 // reason the channel is watched at all.
 //__DSC_JS__
+//__MAPLINK_JS__
 // rlog:dsc-show v5 end
 function body(m) {
   if (m.text) return { cls: m.status === 'low' ? 'text low' : 'text', txt: m.text };
@@ -4221,7 +4223,7 @@ function render() {
     const b = body(m);
     el.innerHTML =
       `<div class="bar" style="background:${colors[m.channel] || '#55696F'}"></div>
-       <div><div class="age"></div><div class="meta">${m.duration.toFixed(1)}s</div></div>
+       <div><div class="age"></div><div class="meta">${m.duration.toFixed(1)}s${mapLink(m)}</div></div>
        <div><div class="chan">${esc(m.channel)}${snr(m)}${
             flagged(m) ? '<span class="verify">LISTEN</span>' : ''}${
             m.corrected ? '<span class="corrmark">EDITED</span>' : ''}${
@@ -4267,6 +4269,14 @@ function render() {
     // has to keep its own gesture to itself or a tap would do both.
     for (const vl of el.querySelectorAll('a.vessel')) {
       vl.addEventListener('click', e => e.stopPropagation());
+    }
+    // The map icon is a link inside a row that plays on click and on
+    // Enter/Space, so both gestures stay with the link: a click must not
+    // play the clip, and Enter must follow the link, not be swallowed.
+    for (const ml of el.querySelectorAll('a.mapi')) {
+      for (const ev of ['click', 'keydown']) {
+        ml.addEventListener(ev, e => e.stopPropagation());
+      }
     }
     el.addEventListener('keydown', e => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); play(m.id); }
@@ -4910,6 +4920,7 @@ SEARCH = r"""<!DOCTYPE html>
   .meta { font-size:12px; color:var(--dim); margin-bottom:3px; }
   .meta .ch { color:var(--accent); font-weight:600; }
   .meta .q { margin-left:7px; }
+  /*__MAPLINK_CSS__*/
   .meta .q.bad { color:var(--low); }
   .txt { font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
   mark { background:rgba(201,162,39,.28); color:#F0DFA8; border-radius:2px;
@@ -5013,6 +5024,7 @@ function when(epoch) {
 }
 
 //__DSC_JS__
+//__MAPLINK_JS__
 
 function render(data) {
   terms = data.terms || [];
@@ -5045,7 +5057,7 @@ function render(data) {
     return '<div class="row">'
       + '<div class="when">' + when(m.started) + '</div>'
       + '<div class="body"><div class="meta"><span class="ch">'
-      + esc(m.channel) + '</span> ' + m.duration + 's' + q + '</div>'
+      + esc(m.channel) + '</span> ' + m.duration + 's' + q + mapLink(m) + '</div>'
       + dscOrText(m) + '</div>'
       + '<div class="acts">' + acts + '</div></div>';
   }).join('');
@@ -5677,6 +5689,7 @@ CONTEXT = r"""<!DOCTYPE html>
   .body { flex:1; min-width:0 }
   .meta { color:var(--muted); font-size:11px; margin-bottom:1px }
   .q { color:var(--dim) } .q.bad { color:var(--warm) }
+  /*__MAPLINK_CSS__*/
   .txt { white-space:pre-wrap; overflow-wrap:anywhere }
   .txt.none { color:var(--muted); font-style:italic }
   .acts { flex:none; display:flex; gap:8px; align-items:flex-start;
@@ -5732,6 +5745,7 @@ function esc(s) {
     d.channel + ' · ' + d.before + ' before and ' + d.after
     + ' after on this channel';
 //__DSC_JS__
+//__MAPLINK_JS__
 
   out.innerHTML = d.rows.map(m => {
     const q = m.q == null ? ''
@@ -5744,7 +5758,7 @@ function esc(s) {
       + (m.focus ? ' id="focus"' : '') + '>'
       + '<div class="when">' + when(m.started) + '</div>'
       + '<div class="body"><div class="meta">' + esc(m.channel) + ' '
-      + m.duration + 's' + q + '</div>' + txt + '</div>'
+      + m.duration + 's' + q + mapLink(m) + '</div>' + txt + '</div>'
       + '<div class="acts">' + acts + '</div></div>';
   }).join('');
   document.getElementById('note').textContent =
@@ -8748,6 +8762,54 @@ MAP_MAX_HOURS = 336      # two weeks; must match TRACK_HOURS in ais_ingest.py.
 #                          quiet -- a map window with no data behind it, or
 #                          recorded track the page will never offer to show.
 MAP_CONTEXT_PAD = 60      # messages kept before the window, per channel
+
+# rlog:maplink v1 wire
+# The map icon beside a duration, on the log, search and context pages.
+# One definition, wired into all three after they exist (the way the DSC
+# renderer is), so the wording and the cutoff cannot differ between them.
+# The cutoff is MAP_MAX_HOURS, not a number of its own: widen or narrow
+# the map's window and the icon follows, with nothing else to remember.
+MARK_MAPLINK_JS = "//__MAPLINK_JS__"
+MARK_MAPLINK_CSS = "/*__MAPLINK_CSS__*/"
+MAPLINK_JS = r"""// rlog:maplink v1 -- the icon that opens the map at a message's moment.
+// Past the map's history there is nothing to draw, so there is no icon.
+const MAP_MAX_H = {{MAPHOURS}};
+function mapLink(m) {
+  const t = Number(m.started);
+  if (!isFinite(t) || !m.channel) { return ''; }
+  if ((Date.now() / 1000 - t) > MAP_MAX_H * 3600) { return ''; }
+  const d = new Date(t * 1000);
+  const hms = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map(n => String(n).padStart(2, '0')).join(':');
+  const what = 'Open the map at ' + hms + ' on ' + m.channel
+    + ', in a new tab';
+  return '<a class="mapi" href="/map?t=' + encodeURIComponent(t)
+    + '&ch=' + encodeURIComponent(m.channel)
+    + '" target="_blank" rel="noopener" title="' + esc(what)
+    + '" aria-label="' + esc(what) + '">'
+    + '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"'
+    + ' stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"'
+    + ' aria-hidden="true"><circle cx="8" cy="8" r="6.2"/>'
+    + '<circle cx="8" cy="8" r="2.6"/><path d="M8 8l4.1-4.1"/></svg></a>';
+}
+""".replace("{{MAPHOURS}}", str(MAP_MAX_HOURS))
+MAPLINK_CSS = """/* The map icon sits on the duration's own line, so a row is no taller
+     for having it. Its box overhangs the line by a few pixels each way
+     (the negative margins) and takes nothing from the layout. */
+  .mapi { display:inline-flex; align-items:center; justify-content:center;
+    width:26px; height:24px; margin:-5px 0 -5px 3px; border-radius:6px;
+    vertical-align:middle; text-decoration:none;
+    color:var(--dimmer,#55696F); -webkit-tap-highlight-color:transparent; }
+  .mapi:hover, .mapi:focus-visible { color:var(--accent,#7FB2C4);
+    background:var(--panel-2,#19272e); }
+  .mapi svg { width:13px; height:13px; display:block; }"""
+for _pg in ("PAGE", "SEARCH", "CONTEXT"):
+    for _mk, _txt in ((MARK_MAPLINK_JS, MAPLINK_JS),
+                      (MARK_MAPLINK_CSS, MAPLINK_CSS)):
+        if _mk not in globals()[_pg]:
+            raise RuntimeError("%s lost its map-icon marker %s" % (_pg, _mk))
+        globals()[_pg] = globals()[_pg].replace(_mk, _txt)
+del _pg, _mk, _txt
 MAP_TXT_MAX = 500
 
 
@@ -12915,6 +12977,22 @@ function preselect() {
   // not only the ones that have been heard on the radio.
   if (p.t == null && !p.at) {
     if (p.mmsi) { pickVessel(p.mmsi); }
+    return;
+  }
+  // A time with no vessel: the map icon on the log, search and context
+  // pages. It asks who was about when this was said, so the clock and the
+  // side list go to that moment, on that channel, and nothing is selected
+  // -- not even when the message happens to be tagged. Choosing the
+  // vessel is the chip's job; this is the geography around the message.
+  if (p.t != null && !p.mmsi) {
+    if (p.ch) { ctxCh = p.ch; fillChannels(); }
+    if (!scrubTo(p.t)) {
+      document.getElementById('logsub').textContent =
+        'that moment is not on this map';
+      document.getElementById('logbody').innerHTML =
+        '<div id="empty">The map holds ' + DATA.maxHours + ' hours of AIS, '
+        + 'and ' + esc(stamp(p.t)) + ' is older than that.</div>';
+    }
     return;
   }
   // The log links with t, epoch seconds, because its message objects

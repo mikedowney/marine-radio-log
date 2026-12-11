@@ -799,6 +799,14 @@ while the panel sits in the past. The linked message keeps its marker. Drag the
 timeline away and the clock wins over the pinned message; clearing the scrub
 pins it again.
 
+Every message in the log, in the search results and on the context page also
+carries a small radar icon beside its duration. It opens the map in a new tab at
+that message's moment, on its channel, with the side list scrolled to it, so you
+can see who was about when it was said — and it selects no vessel, tagged or not,
+which is the vessel chip's job. A message older than the map's history has no
+icon, because there would be nothing to draw; that limit is `MAP_MAX_HOURS` in
+`webui.py` (two weeks at present), and the icon follows it if it changes.
+
 Selecting a vessel draws her track, coloured by speed, with gaps in reception
 drawn dashed rather than joined up as legs she did not sail.
 
