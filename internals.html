@@ -3370,7 +3370,13 @@ ever been heard on the radio: the dropdown is built from what was tagged, and
 that is a much smaller set than what the AIS feed knows about. The vessel name
 on the <a href="#aispage">AIS targets</a> page links here that way. When a
 vessel reached by link has no tagged traffic the dropdown still names her,
-from the track&rsquo;s own static record, rather than showing a bare MMSI.</p>
+from the track&rsquo;s own static record, rather than showing a bare MMSI.
+That link also sets <code>focusMmsi</code>, so the first framing centres on her
+current position at <code>FOCUS_Z</code> (13, about nine nautical miles across)
+instead of fitting her track plus the boat&rsquo;s own position; the fit button
+clears it. The AIS page&rsquo;s long views read each vessel&rsquo;s newest fix
+with a per-vessel key lookup (<code>ais_extra_targets</code>) over the cached
+vessel list, not a whole-table <code>GROUP BY</code>.</p>
 
 <p>The vessel chip on a tagged message links here, carrying that
 transmission. The window widens to whichever fixed choice contains it &mdash;

@@ -348,10 +348,20 @@ def ais_extra_targets(hours, have, favs, o_lat, o_lon, tags, names,
         # documented SQLite guarantee for a single min/max aggregate,
         # and far cheaper than a correlated subquery per vessel.
         if hours:
+            # Newest fix per vessel, kept if it is inside the window.
+            # Asked of each vessel by key (the newest row of a (mmsi, t)
+            # primary key is one seek) instead of grouping the whole
+            # table, which read every one of 4.6 million rows: 1.4 s
+            # against about 0.03 s. A vessel whose newest fix is older
+            # than the window has no fix inside it, so the two agree.
             cut = int(time.time() - hours * 3600)
-            rows = c.execute(
-                "SELECT mmsi, MAX(t) t, lat, lon, sog, cog FROM ais_track"
-                " WHERE t >= ? GROUP BY mmsi", (cut,)).fetchall()
+            for m in _track_mmsis(c):
+                r = c.execute(
+                    "SELECT mmsi, t, lat, lon, sog, cog FROM ais_track"
+                    " WHERE mmsi = ? ORDER BY t DESC LIMIT 1",
+                    (m,)).fetchone()
+                if r and r[1] >= cut:
+                    rows.append(r)
         seen = {r[0] for r in rows}
         rest = [m for m in favs if m not in seen and m not in have]
         if rest:
@@ -12297,6 +12307,8 @@ function fillVessels() {
 }
 
 function refit() {
+  if (focusMmsi !== null && focusMmsi === vessel
+      && focusVesselView(focusMmsi)) { return; }
   const pts = (DATA.own && DATA.own.lat != null)
     ? [[DATA.own.lat, DATA.own.lon]] : [];
   visible().forEach(t => pts.push([t.lat, t.lon]));
@@ -12620,7 +12632,7 @@ document.getElementById('zout').onclick = () => {
   const m = mapEl.getBoundingClientRect();
   zoomAt(m.left + m.width / 2, m.top + m.height / 2, -1);
 };
-document.getElementById('zall').onclick = refit;
+document.getElementById('zall').onclick = () => { focusMmsi = null; refit(); };
 
 /* ---- this device's own GPS position --------------------------------
    Entirely local. The fix is never posted anywhere, never stored, and
@@ -12995,7 +13007,33 @@ function selectFirstTagged() {
 // a question about somewhere you are already looking, and refitting
 // threw that away. Callers that genuinely have no view yet -- arriving
 // on /map?mmsi= -- leave it unset and still fit.
+/* Arriving from the AIS page names a vessel and nothing else. Fitting
+   the whole of her track plus this boat's own position is right for a
+   passage, but for a target twenty miles off, or one with a long
+   track, it zooms the map out until she is a speck. A link that is
+   about one ship centres on where she is now, at a scale where she
+   and her neighbours are plainly told apart. The fit button still
+   frames everything, and so does any later fit. */
+const FOCUS_Z = 13;       // roughly nine nautical miles across
+let focusMmsi = null;
+function focusVesselView(m) {
+  const c = DATA.now[m] || {};
+  let lat = c.lat, lon = c.lon;
+  if ((lat == null || lon == null) && track && track.mmsi === m
+      && track.pts.length) {
+    const L = track.pts[track.pts.length - 1];
+    lat = L[1]; lon = L[2];
+  }
+  if (lat == null || lon == null || !isFinite(lat) || !isFinite(lon)
+      || (lat === 0 && lon === 0)) { return false; }
+  z = Math.min(MAXZ, Math.max(MINZ, FOCUS_Z));
+  centre = {lat: lat, lon: lon};
+  render();
+  return true;
+}
+
 function pickVessel(mmsi, keepView) {
+  if (focusMmsi !== mmsi) { focusMmsi = null; }
   const have = [].slice.call(vesSel.options).some(o => o.value === mmsi);
   injected = have ? null : {mmsi: mmsi, label: mmsi + '  (tracked)'};
   if (injected) {
@@ -13066,7 +13104,7 @@ function preselect() {
   // mmsi on its own: the AIS targets page links here for any target,
   // not only the ones that have been heard on the radio.
   if (p.t == null && !p.at) {
-    if (p.mmsi) { pickVessel(p.mmsi); }
+    if (p.mmsi) { focusMmsi = p.mmsi; pickVessel(p.mmsi); }
     return;
   }
   // A time with no vessel: the map icon on the log, search and context

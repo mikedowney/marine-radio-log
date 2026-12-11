@@ -826,6 +826,13 @@ merges it in; a link to an older message gets enough history in the first respon
 to reach it. The side list therefore reaches back as far as the window, plus about
 sixty messages per channel before it. `MAP_LOAD_H` sets the opening span.
 
+The AIS page's long histories read each vessel's newest fix with a per-vessel key
+lookup rather than a whole-table `GROUP BY` (1.4 s down to about 0.1 s for the
+two-week view). Clicking a vessel's name on the AIS page opens the map centred on
+her current position at about nine nautical miles across, rather than fitting her
+whole track and this boat together, which could zoom out until she was a speck;
+the fit button still frames everything.
+
 Selecting a vessel draws her track, coloured by speed, with gaps in reception
 drawn dashed rather than joined up as legs she did not sail.
 
