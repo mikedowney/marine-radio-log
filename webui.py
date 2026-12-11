@@ -14108,20 +14108,53 @@ def _fleet_bbox(q):
 # design (see ais_ingest). On 4.6 million rows the scan took 0.36 s and the
 # per-vessel lookups 0.033 s for the same 9,945 rows, and this is called on
 # every slider rest and every playback frame. Building the list is itself
-# a scan (0.3 s), so it is kept for a couple of minutes: a vessel that
-# first reported inside that time is missing from a scrub to "just now",
-# and that is the whole cost.
+# a scan (0.3 s), so it is built at startup, kept for a couple of minutes,
+# and refreshed in the background once stale: a vessel that first reported
+# inside that time is missing from a scrub to "just now", and that is the
+# whole cost.
 TRACK_MMSI_TTL = 120.0
 _TRACK_MMSIS = {"v": (0.0, [])}
 
 
-def _track_mmsis(c):
-    at, ids = _TRACK_MMSIS["v"]
-    if ids and time.time() - at < TRACK_MMSI_TTL:
-        return ids
+_TRACK_MMSIS_LOCK = threading.Lock()
+
+
+def _build_track_mmsis(c):
     ids = [r[0] for r in c.execute("SELECT DISTINCT mmsi FROM ais_track")]
     _TRACK_MMSIS["v"] = (time.time(), ids)     # one assignment: no torn read
     return ids
+
+
+def refresh_track_mmsis():
+    """Rebuild the vessel list on a connection of its own. Run from a
+    thread at startup and whenever the list has gone stale, so the scan
+    (0.3 s) is never paid by a scrub. A refresh already under way is not
+    doubled."""
+    if not _TRACK_MMSIS_LOCK.acquire(blocking=False):
+        return
+    try:
+        if os.path.exists(TRACK_DB):
+            c = sqlite3.connect("file:%s?mode=ro" % TRACK_DB, uri=True)
+            try:
+                _build_track_mmsis(c)
+            finally:
+                c.close()
+    except sqlite3.Error:
+        pass            # the next call tries again; the old list stands
+    finally:
+        _TRACK_MMSIS_LOCK.release()
+
+
+def _track_mmsis(c):
+    at, ids = _TRACK_MMSIS["v"]
+    if ids:
+        if time.time() - at >= TRACK_MMSI_TTL:
+            # Stale: answer from what is held and refresh behind it. A
+            # vessel first heard in the last couple of minutes is the
+            # only thing the old list can miss.
+            threading.Thread(target=refresh_track_mmsis, daemon=True).start()
+        return ids
+    return _build_track_mmsis(c)           # nothing held yet: build it now
 
 
 def fleet_at(when, db_path, half=FLEET_HALF_S, want="moving", bbox=None):
@@ -16653,6 +16686,8 @@ def main():
     Handler.data = Data(db, wk.AUDIO_DIR)
     Handler.preset = args.preset
 
+    # The first scrub should not pay for building the vessel list.
+    threading.Thread(target=refresh_track_mmsis, daemon=True).start()
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
     log.info("serving on http://%s:%d  (database %s)", args.host, args.port, db)

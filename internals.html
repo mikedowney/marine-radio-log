@@ -3231,9 +3231,11 @@ index measured at 65 bytes a row), so &ldquo;every fix in this half hour&rdquo;
 cannot use a key and read all 4.6&nbsp;million rows: 0.36&nbsp;s on the Pi. It
 now asks each vessel for her own fixes in the window, which is a key lookup,
 and the same rows come back in 0.03&nbsp;s. The list of vessels to ask about
-is itself a scan, so it is kept for <code>TRACK_MMSI_TTL</code> (two
-minutes); the one visible cost is that a vessel which first reported inside
-that time is not there if you scrub to the present.</p>
+is itself a scan, so it is built when the service starts and kept for
+<code>TRACK_MMSI_TTL</code> (two minutes), then refreshed on a thread while
+the old list keeps answering; no scrub waits for it. The one visible cost is
+that a vessel which first reported inside that time is not there if you scrub
+to the present.</p>
 
 <p><strong>The page is sent a day, not the fortnight.</strong> The embedded
 <code>DATA</code> used to carry every tag and every transcript line for
