@@ -818,6 +818,14 @@ Scrubbing and replay read each vessel's track by its key rather than scanning th
 whole track table for a time range, which took the lookup from about 0.36 s to
 about 0.03 s on a two-week table.
 
+The map opens with one day of transmissions and tags rather than the fortnight,
+which took the page from about 2 MB to a few hundred KB (the transcripts were 80%
+of it, and the boat's uplink is slow). A wider window, a custom range, or a jump to
+an older message fetches only the missing older slice from `/api/map_older` and
+merges it in; a link to an older message gets enough history in the first response
+to reach it. The side list therefore reaches back as far as the window, plus about
+sixty messages per channel before it. `MAP_LOAD_H` sets the opening span.
+
 Selecting a vessel draws her track, coloured by speed, with gaps in reception
 drawn dashed rather than joined up as legs she did not sail.
 

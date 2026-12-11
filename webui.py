@@ -8762,6 +8762,15 @@ MAP_MAX_HOURS = 336      # two weeks; must match TRACK_HOURS in ais_ingest.py.
 #                          quiet -- a map window with no data behind it, or
 #                          recorded track the page will never offer to show.
 MAP_CONTEXT_PAD = 60      # messages kept before the window, per channel
+# What the page is sent when it opens, and the dropdown's default. The
+# rest of the fortnight is fetched when the window is widened, in the same
+# shape and merged: a 24 hour view was being sent fourteen days of
+# transcripts (1.6 MB of a 2 MB page, over a 3 Mbit/s uplink).
+MAP_LOAD_H = 24
+# The window dropdown steps by this many hours above 12 (see WINDOW_JS), so
+# a link that needs N hours of history is given the next step up: the page
+# will pick that window, and it must find the data already there.
+MAP_WINDOW_STEP = 12
 
 # rlog:maplink v1 wire
 # The map icon beside a duration, on the log, search and context pages.
@@ -8917,8 +8926,15 @@ def strip_own(payload):
     return out
 
 
-def map_payload(db_path, pre=None, since_t=None, since_h=None):
+def map_payload(db_path, pre=None, since_t=None, since_h=None,
+                load_h=None, older=None):
     """The map's data.
+
+    `load_h` is how many hours back the tags and history reach (default
+    MAP_LOAD_H). `older` is (built, from_h, to_h): only the slice of tags
+    and history between those two ages, counted back from the page's own
+    `built`, so a widened window can be filled in without resending what
+    the page already holds.
 
     With `since_t` / `since_h` it returns only what has appeared since
     those watermarks, in exactly the same shape, so the page can merge
@@ -8936,11 +8952,25 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
     if not own or own["lat"] is None:
         raise MapUnavailable("no own position in ais_self")
 
-    cut_iso = datetime.fromtimestamp(
-        time.time() - MAP_MAX_HOURS * 3600, timezone.utc).isoformat()
+    built_t = time.time()
+    iso_at = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+    # The whole fortnight: what the recorder keeps, and where channels are
+    # discovered, so a channel quiet today is still offered in the list.
+    cut_iso = iso_at(built_t - MAP_MAX_HOURS * 3600)
+    # What is actually sent. Never below the fortnight, and an older
+    # slice is bounded above as well.
+    hi_iso = None
+    if older:
+        o_built, o_from, o_to = older
+        lo_iso = max(cut_iso, iso_at(o_built - o_from * 3600.0))
+        hi_iso = iso_at(o_built - o_to * 3600.0)
+        loaded_h = min(float(o_from), float(MAP_MAX_HOURS))
+    else:
+        loaded_h = min(float(load_h or MAP_LOAD_H), float(MAP_MAX_HOURS))
+        lo_iso = max(cut_iso, iso_at(built_t - loaded_h * 3600.0))
     # In delta mode the floor is whatever the page already has, which
     # is what keeps the work proportional to the change.
-    tag_floor = max(cut_iso, since_h) if since_h else cut_iso
+    tag_floor = max(cut_iso, since_h) if since_h else lo_iso
 
     # Corrections live in their own table, written by the web interface
     # and joined on (started_at, channel) -- history has no msg_id, so
@@ -8964,7 +8994,9 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
             "SELECT started_at, channel, mmsi, name, role, lat, lon,"
             " distance_nm, bearing_deg, rule FROM message_vessel"
             " WHERE lat IS NOT NULL AND started_at >= ?"
-            " ORDER BY started_at", (tag_floor,)):
+            + (" AND started_at < ?" if hi_iso else "")
+            + " ORDER BY started_at",
+            (tag_floor, hi_iso) if hi_iso else (tag_floor,)):
         ts = _map_epoch(r["started_at"])
         if ts is None:
             continue
@@ -9049,6 +9081,12 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
         chans = sorted({r[0] for r in w.execute(
             "SELECT DISTINCT channel FROM history WHERE started_at > ?",
             (since_h or cut_iso,))})
+    elif older:
+        chans = sorted({t["ch"] for t in tags}
+                       | {r[0] for r in w.execute(
+                           "SELECT DISTINCT channel FROM history"
+                           " WHERE started_at >= ? AND started_at < ?",
+                           (lo_iso, hi_iso))})
     else:
         chans = sorted({t["ch"] for t in tags}
                        | {r[0] for r in w.execute(
@@ -9076,9 +9114,11 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
                "   SELECT COALESCE(MIN(started_at), '0') FROM ("
                "     SELECT started_at FROM history WHERE channel=?"
                "       AND started_at < ? ORDER BY started_at DESC LIMIT ?))"
-               " ORDER BY h.started_at"),
+               + (" AND h.started_at < ?" if hi_iso else "")
+               + " ORDER BY h.started_at"),
             ((ch, since_h or cut_iso) if delta
-             else (ch, ch, cut_iso, MAP_CONTEXT_PAD))).fetchall()
+             else ((ch, ch, lo_iso, MAP_CONTEXT_PAD, hi_iso) if hi_iso
+                   else (ch, ch, lo_iso, MAP_CONTEXT_PAD)))).fetchall()
         hist[ch] = [{
             "ts": _map_epoch(r["started_at"]), "iso": r["started_at"],
             "txt": (r["transcript"] or "").strip()[:MAP_TXT_MAX],
@@ -9097,12 +9137,14 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
     # from the window: the context reaches back by message count, which
     # on a quiet channel is days.
     lo = min((r["iso"] for rs in hist.values() for r in rs), default=None)
+    hi = max((r["iso"] for rs in hist.values() for r in rs), default=None)
     if lo:
         vt = {}
         for r in a.execute(
                 "SELECT started_at, channel, name, role FROM message_vessel"
-                " WHERE started_at >= ? AND name IS NOT NULL"
-                " ORDER BY started_at, seq", (lo,)):
+                " WHERE started_at >= ? AND started_at <= ?"
+                " AND name IS NOT NULL"
+                " ORDER BY started_at, seq", (lo, hi)):
             vt.setdefault((r["started_at"], r["channel"]), []).append(
                 [r["name"], r["role"]])
         for ch, rs in hist.items():
@@ -9119,12 +9161,19 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None):
     # DATA.now is keyed on.
     out = {"own": {"lat": own["lat"], "lon": own["lon"]},
            "favs": favourite_mmsis(db_path),
-           "built": time.time(), "maxHours": MAP_MAX_HOURS,
+           "built": built_t, "maxHours": MAP_MAX_HOURS,
+           # How far back tags and history reach, so the page knows when
+           # a wider window needs more.
+           "loadedHours": loaded_h,
            # Served from this process, so /audio/<id> resolves
            # against our own origin and needs no host baked in.
            "audioBase": "", "home": "/", "pre": pre,
            "tags": tags, "now": now, "hist": hist,
            "distress": map_distress(w, cut_iso, own)}
+    if older:
+        # Only the slice: the page already has everything else, and its
+        # own `built` and watermarks must not move.
+        return {"ok": True, "tags": tags, "hist": hist, "loadedHours": loaded_h}
     wm = map_watermarks(db_path)
     out["wm"] = wm
     if delta:
@@ -11464,6 +11513,13 @@ function scrubTo(ts) {
     if (winCustom) {
       // A range set by hand: stretch whichever end does not reach,
       // rather than discarding a choice the person made deliberately.
+      if (ts < winCustom.lo
+          && (DATA.built - Math.max(ts, winFloor())) / 3600
+             > loadedH() + 1e-6) {
+        ensureLoaded((DATA.built - Math.max(ts, winFloor())) / 3600,
+                     () => { scrubTo(ts); });
+        return true;
+      }
       if (ts < winCustom.lo) { winCustom.lo = Math.max(ts, winFloor()); }
       if (ts > winCustom.hi) { winCustom.hi = Math.min(ts, DATA.built); }
       rangeOption();
@@ -11473,6 +11529,12 @@ function scrubTo(ts) {
       const need = (DATA.built - ts) / 3600;
       const w = WINDOWS.find(h => h >= need);
       if (!w) { return false; }       // older than the page holds
+      if (w > loadedH() + 1e-6) {
+        // Older than what the page opened with: fetch the slice, then
+        // come back and do the jump with the data in hand.
+        ensureLoaded(w, () => { scrubTo(ts); });
+        return true;
+      }
       winH = w;
       winSel.value = String(w);
       fillVessels();
@@ -12287,10 +12349,15 @@ function redraw(doFit) {
    or a transmission, which fits onto what the link was about. */
 winSel.onchange = () => {
   if (winSel.value === 'custom') { openRange(); return; }
-  winCustom = null;
-  rangeOption();
-  winH = +winSel.value;
-  fillVessels(); redraw(false);
+  const want = +winSel.value;
+  // Narrowing needs nothing: the page already holds it. Widening past
+  // what it was sent fetches only the older slice, then applies.
+  ensureLoaded(want, () => {
+    winCustom = null;
+    rangeOption();
+    winH = want;
+    fillVessels(); redraw(false);
+  });
 };
 
 /* ---- the custom range ----------------------------------------------
@@ -12365,11 +12432,14 @@ function closeRange(apply) {
   if (hi > DATA.built + 1) {
     return bad('Nothing is recorded after ' + stamp(DATA.built) + '.');
   }
-  winCustom = {lo: Math.max(lo, winFloor()), hi: Math.min(hi, DATA.built)};
+  const wlo = Math.max(lo, winFloor()), whi = Math.min(hi, DATA.built);
   rangeWrap.hidden = true;
-  rangeOption();
-  fillVessels();
-  redraw(false);             // keeps the view, like every control here
+  ensureLoaded((DATA.built - wlo) / 3600, () => {
+    winCustom = {lo: wlo, hi: whi};
+    rangeOption();
+    fillVessels();
+    redraw(false);           // keeps the view, like every control here
+  });
 }
 document.getElementById('rok').addEventListener('click', () => closeRange(true));
 document.getElementById('rcancel').addEventListener('click', () => closeRange(false));
@@ -13159,6 +13229,68 @@ const TARGET_DROP_S = 2 * 3600;
 const liveNow = () => !winCustom
   && scrubT === null && !tlPlaying && !drag && !pinch
   && !document.hidden;
+
+/* How far back tags and history have been loaded. The page opens with a
+   day, or more for a link to something older; a wider window fetches the
+   rest. */
+const loadedH = () => DATA.loadedHours || DATA.maxHours || 336;
+let olderBusy = false;
+
+/* Make sure the page holds history back to `h` hours, then run `done`.
+   Already there: it runs at once. Otherwise only the missing slice is
+   fetched, merged in, and `done` runs after. A failure runs nothing, puts
+   the dropdown back, and says so where the list would be. */
+function ensureLoaded(h, done) {
+  const have = loadedH();
+  if (h <= have + 1e-6) { done(); return; }
+  if (olderBusy) { winSel.value = winCustom ? 'custom' : String(winH); return; }
+  const from = Math.min(DATA.maxHours || 336, Math.ceil(h / 12) * 12);
+  olderBusy = true;
+  winSel.disabled = true;
+  const sub = document.getElementById('logsub');
+  const was = sub.textContent;
+  sub.textContent = 'loading earlier history\u2026';
+  fetch('/api/map_older?built=' + encodeURIComponent(DATA.built)
+        + '&from=' + from + '&to=' + have, {cache: 'no-store'})
+    .then(r => r.json())
+    .then(d => {
+      if (!d || !d.ok) { throw new Error('no data'); }
+      mergeOlder(d);
+      DATA.loadedHours = from;
+      olderBusy = false; winSel.disabled = false;
+      sub.textContent = was;
+      done();
+    })
+    .catch(() => {
+      olderBusy = false; winSel.disabled = false;
+      winSel.value = winCustom ? 'custom' : String(winH);
+      sub.textContent = 'could not load earlier history \u2014 try again';
+    });
+}
+
+/* Older rows join what the page holds, keyed the way mergeDelta keys them
+   so a boundary row sent twice is kept once. */
+function mergeOlder(d) {
+  if (d.tags && d.tags.length) {
+    const seen = new Set(DATA.tags.map(t => t.iso + '|' + t.ch + '|' + t.mmsi));
+    d.tags.forEach(t => {
+      const k = t.iso + '|' + t.ch + '|' + t.mmsi;
+      if (!seen.has(k)) { seen.add(k); DATA.tags.push(t); }
+    });
+    DATA.tags.sort((x, y) => x.ts - y.ts);
+  }
+  if (d.hist) {
+    for (const ch of Object.keys(d.hist)) {
+      const have = DATA.hist[ch] || (DATA.hist[ch] = []);
+      const seen = new Set(have.map(r => r.iso));
+      d.hist[ch].forEach(r => {
+        if (!seen.has(r.iso)) { seen.add(r.iso); have.push(r); }
+      });
+      have.sort((x, y) => x.ts - y.ts);
+    }
+  }
+  fillChannels();
+}
 
 function mergeDelta(d) {
   let touched = false;
@@ -14152,6 +14284,46 @@ def _js_json(obj):
     return json.dumps(obj, ensure_ascii=True).replace("</", "<\\/")
 
 
+def _map_need_hours(db_path, pre, now=None):
+    """How many hours of history a link needs the page to open with.
+
+    A link names a moment (t or at), or only a vessel, in which case the
+    page opens on her newest tagged message. Either way the page will pick
+    the window that reaches it, so the first response has to reach at
+    least that far: MAP_LOAD_H normally, more for an older link, rounded
+    up to the window dropdown's step. A moment older than the map holds
+    gets the default: the page says so, and nothing is worth sending for
+    it.
+    """
+    now = time.time() if now is None else now
+    ts = None
+    if pre:
+        ts = pre.get("t")
+        if ts is None and pre.get("at"):
+            ts = _map_epoch(pre["at"])
+        if ts is None and pre.get("mmsi"):
+            try:
+                a = _map_ro(ais_db_path(db_path))
+                floor = datetime.fromtimestamp(
+                    now - MAP_MAX_HOURS * 3600, timezone.utc).isoformat()
+                r = a.execute(
+                    "SELECT MAX(started_at) FROM message_vessel"
+                    " WHERE lat IS NOT NULL AND started_at >= ?"
+                    " AND trim(CAST(mmsi AS TEXT)) = ?",
+                    (floor, str(pre["mmsi"]).strip())).fetchone()
+                ts = _map_epoch(r[0]) if r and r[0] else None
+            except (sqlite3.Error, MapUnavailable):
+                ts = None
+    if ts is None:
+        return MAP_LOAD_H
+    need = (now - float(ts)) / 3600.0
+    if need > MAP_MAX_HOURS:
+        return MAP_LOAD_H
+    # A little over, so a message at the very edge is inside it.
+    steps = math.ceil((need + 0.05) / MAP_WINDOW_STEP) * MAP_WINDOW_STEP
+    return int(min(MAP_MAX_HOURS, max(MAP_LOAD_H, steps)))
+
+
 def map_html(db_path, pre=None, own=True, nav=""):
     """The page, with its data inlined. Raises MapUnavailable.
 
@@ -14165,7 +14337,8 @@ def map_html(db_path, pre=None, own=True, nav=""):
             .replace("{{NAV}}", nav)
             .replace("__DATA__", _js_json(
                 (lambda d: d if own else strip_own(d))(
-                    map_payload(db_path, pre))))
+                    map_payload(db_path, pre,
+                                load_h=_map_need_hours(db_path, pre)))))
             .replace("{{STATION}}", html.escape(name))
             .replace("__STATION__", _js_json(name)))
 
@@ -15683,6 +15856,35 @@ class Handler(BaseHTTPRequestHandler):
                            json.dumps({"ok": False,
                                        "error": str(exc)}).encode(),
                            "application/json")
+            return
+
+        if path == "/api/map_older":
+            # The slice of tags and history between two ages, counted back
+            # from the page's own `built`: what a widened window needs
+            # beyond what the page opened with.
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            try:
+                built = float((q.get("built") or [""])[0])
+                lo_h = float((q.get("to") or [""])[0])
+                hi_h = float((q.get("from") or [""])[0])
+            except ValueError:
+                self._send(400, b'{"error":"built, from and to required"}',
+                           "application/json")
+                return
+            hi_h = min(hi_h, float(MAP_MAX_HOURS))
+            if not (0 <= lo_h < hi_h) or abs(built - time.time()) > \
+                    (MAP_MAX_HOURS + 1) * 3600:
+                self._send(400, b'{"error":"bad range"}', "application/json")
+                return
+            try:
+                out = map_payload(self.data.db_path, None,
+                                  older=(built, hi_h, lo_h))
+            except (MapUnavailable, sqlite3.Error) as e:
+                self._send(503, json.dumps({"ok": False,
+                                            "error": str(e)}).encode(),
+                           "application/json")
+                return
+            self._send(200, json.dumps(out).encode(), "application/json")
             return
 
         if path == "/api/map_delta":

@@ -3235,6 +3235,28 @@ is itself a scan, so it is kept for <code>TRACK_MMSI_TTL</code> (two
 minutes); the one visible cost is that a vessel which first reported inside
 that time is not there if you scrub to the present.</p>
 
+<p><strong>The page is sent a day, not the fortnight.</strong> The embedded
+<code>DATA</code> used to carry every tag and every transcript line for
+<code>MAP_MAX_HOURS</code>: 7&nbsp;MB raw and 1.6&nbsp;MB gzipped of a 2&nbsp;MB
+page, over an uplink measured at about 3&nbsp;Mbit/s, with the browser idle
+for the whole transfer. <code>map_payload()</code> now takes
+<code>load_h</code> (default <code>MAP_LOAD_H</code>, 24) and reports
+<code>loadedHours</code>. Channels are still discovered across the whole
+fortnight, so a channel quiet today is in the list, with its
+<code>MAP_CONTEXT_PAD</code> older lines.</p>
+
+<p>Anything that needs more calls <code>ensureLoaded(hours, then)</code>: the
+window dropdown, a custom range, and <code>scrubTo()</code> when it has to widen
+the window. It fetches <code>/api/map_older?built=&amp;from=&amp;to=</code>, the
+slice between two ages counted back from the page's own <code>built</code> so
+the edges meet exactly, and <code>mergeOlder()</code> adds it, keyed as
+<code>mergeDelta()</code> keys things so a boundary row sent twice is kept once.
+A link is different: <code>_map_need_hours()</code> reads the moment from
+<code>t</code>, <code>at</code> or the vessel's newest tag, and the first response
+is sized to the window the page will pick for it (the next 12-hour step), so a
+link never needs a second request. A moment older than the map holds gets the
+default and the page says so.</p>
+
 <p>That split left a seam, found on 2&nbsp;December: a vessel who anchors
 part-way through a replay drops out of the movers because she has stopped,
 and is absent from the rest snapshot because that was taken before she did.
