@@ -10244,6 +10244,11 @@ function whaleTier(zn) {
 const WHALE_ZONE_NM = 0.5;        // the band, across
 let whales = [], whaleNow = 0, whaleHours = 3;
 let whaleReq = 0, whaleBusy = false, whaleTimer = null;
+// What the request in flight asked about, and whether the clock moved
+// to somewhere else while it was out. An ask that arrives mid-flight
+// used to be dropped, so a jump made straight after another left the
+// zones for the first moment on screen.
+let whaleKey = null, whalePend = false;
 
 /* Pixels per nautical mile at a given latitude and the current zoom.
    A degree of longitude is worldPx/360 across and 60*cos(lat) miles
@@ -10255,23 +10260,32 @@ function pxPerNm(lat) {
 
 function loadWhales() {
   if (!DATA.home) { return; }           // standalone: no server to ask
-  if (whaleBusy) { return; }
-  whaleBusy = true;
-  const seq = ++whaleReq;
   // Scrubbed, ask about the moment on screen: the zones then are the
   // ones that would have been worth chasing then.
   const q = scrubT == null ? '' : '?t=' + Math.round(scrubT);
+  if (whaleBusy) {
+    // The same question needs no second answer; a different one does.
+    if (q !== whaleKey) { whalePend = true; }
+    return;
+  }
+  whaleBusy = true;
+  whaleKey = q;
+  const seq = ++whaleReq;
+  const done = () => {
+    whaleBusy = false;
+    if (whalePend) { whalePend = false; loadWhales(); }
+  };
   fetch('/api/whale' + q)
     .then(r => r.json())
     .then(d => {
-      whaleBusy = false;
-      if (seq !== whaleReq) { return; }
+      if (seq !== whaleReq) { done(); return; }
       whales = (d && d.ok && d.zones) ? d.zones : [];
       whaleNow = (d && d.t) || (Date.now() / 1000);
       whaleHours = (d && d.hours) || 3;
+      done();
       render();
     })
-    .catch(() => { whaleBusy = false; });   // no whales is not an error
+    .catch(done);       // no whales is not an error
 }
 function maybeWhales() {           // debounced, for dragging the clock
   clearTimeout(whaleTimer);
@@ -11413,8 +11427,8 @@ tl.addEventListener('input', () => {
     fleetTimer = setTimeout(() => loadFleetAt(scrubT), 120);
     // The resting snapshot is tied to a moment as well as a view.
     maybeStills();
-    maybeWhales();
   }
+  maybeWhales();      // drawn in every mode, so refreshed in every mode
   showTimeContext(false);
   if (scrubPend) { return; }
   scrubPend = true;
@@ -11482,6 +11496,11 @@ function scrubTo(ts) {
   // fleet straight away rather than through the 120 ms rest the
   // slider needs, and force the panel to re-anchor.
   if (mode === 'vessels') { clearTimeout(fleetTimer); loadFleetAt(scrubT); }
+  // The zones belong to a moment too, and a jump that does not widen
+  // the window never passes through clearScrub, which was the only
+  // other thing that asked. They stayed at wherever they were loaded.
+  clearTimeout(whaleTimer);
+  loadWhales();
   showTimeContext(true);
   drawScrub(viewport());
   scrubLog();
@@ -11622,6 +11641,7 @@ function setPlay(on) {
     // while the film ran, so the resting vessels on screen are for
     // somewhere else. Reload them for where we have ended up.
     maybeStills();
+    maybeWhales();
   }
 }
 

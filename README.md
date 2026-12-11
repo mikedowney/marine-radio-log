@@ -807,6 +807,13 @@ which is the vessel chip's job. A message older than the map's history has no
 icon, because there would be nothing to draw; that limit is `MAP_MAX_HOURS` in
 `webui.py` (two weeks at present), and the icon follows it if it changes.
 
+Whale zones follow the clock. For each favourite boat you have labelled
+"Whale Watcher", the map draws a band over any offshore stretch where she crawled
+(under seven knots, at least two reports a minute or more apart) in the three
+hours before the moment on screen, so a link or a scrub shows what was worth
+chasing then, not just now. A zone appears once her second slow report arrives,
+which at her usual reporting rate is a few minutes after she starts crawling.
+
 Selecting a vessel draws her track, coloured by speed, with gaps in reception
 drawn dashed rather than joined up as legs she did not sail.
 
