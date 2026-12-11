@@ -814,6 +814,10 @@ hours before the moment on screen, so a link or a scrub shows what was worth
 chasing then, not just now. A zone appears once her second slow report arrives,
 which at her usual reporting rate is a few minutes after she starts crawling.
 
+Scrubbing and replay read each vessel's track by its key rather than scanning the
+whole track table for a time range, which took the lookup from about 0.36 s to
+about 0.03 s on a two-week table.
+
 Selecting a vessel draws her track, coloured by speed, with gaps in reception
 drawn dashed rather than joined up as legs she did not sail.
 

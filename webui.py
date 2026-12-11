@@ -13970,6 +13970,28 @@ def _fleet_bbox(q):
             int(max(a, c) * 1e6), int(max(b, d) * 1e6))
 
 
+# Every vessel that has a fix in the track table. fleet_at looks each one
+# up by its key rather than scanning the table for a time range, which is
+# the only way in: ais_track is keyed (mmsi, t) with no index on t, by
+# design (see ais_ingest). On 4.6 million rows the scan took 0.36 s and the
+# per-vessel lookups 0.033 s for the same 9,945 rows, and this is called on
+# every slider rest and every playback frame. Building the list is itself
+# a scan (0.3 s), so it is kept for a couple of minutes: a vessel that
+# first reported inside that time is missing from a scrub to "just now",
+# and that is the whole cost.
+TRACK_MMSI_TTL = 120.0
+_TRACK_MMSIS = {"v": (0.0, [])}
+
+
+def _track_mmsis(c):
+    at, ids = _TRACK_MMSIS["v"]
+    if ids and time.time() - at < TRACK_MMSI_TTL:
+        return ids
+    ids = [r[0] for r in c.execute("SELECT DISTINCT mmsi FROM ais_track")]
+    _TRACK_MMSIS["v"] = (time.time(), ids)     # one assignment: no torn read
+    return ids
+
+
 def fleet_at(when, db_path, half=FLEET_HALF_S, want="moving", bbox=None):
     """Where the fleet was at `when`, interpolated to that instant.
 
@@ -14009,10 +14031,14 @@ def fleet_at(when, db_path, half=FLEET_HALF_S, want="moving", bbox=None):
     lo, hi = int(when - half), int(when + half)
     try:
         c = sqlite3.connect("file:%s?mode=ro" % TRACK_DB, uri=True)
-        rows = c.execute(
-            "SELECT mmsi, t, lat, lon, sog, cog FROM ais_track"
-            " WHERE t BETWEEN ? AND ? ORDER BY mmsi, t",
-            (lo, hi)).fetchall()
+        # Each vessel's own rows come back in time order, which is all
+        # the pass below needs; it never relied on the vessels being
+        # sorted among themselves.
+        rows = []
+        for m in _track_mmsis(c):
+            rows.extend((m,) + r for r in c.execute(
+                "SELECT t, lat, lon, sog, cog FROM ais_track"
+                " WHERE mmsi = ? AND t BETWEEN ? AND ?", (m, lo, hi)))
         c.close()
     except sqlite3.Error as exc:
         return {"ok": False, "reason": "track unreadable: %s" % exc}
