@@ -188,7 +188,9 @@ CREATE TABLE IF NOT EXISTS ais_self (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
     lat   REAL,
     lon   REAL,
-    at    TEXT
+    at    TEXT,
+    sog   REAL,
+    cog   REAL
 );
 """
 
@@ -237,6 +239,7 @@ def migrate(db):
     # in the schema and not in the file, and every tag pass failed on it.
     for _tab, _want in (("message_vessel", (("sog", "REAL"),)),
                         ("dsc_vessel", (("sog", "REAL"),)),
+                        ("ais_self", (("sog", "REAL"), ("cog", "REAL"))),
                         ("ais_targets", (("length", "INTEGER"),
                                          ("beam", "INTEGER"))),
                         ("ais_vessel", (("length", "INTEGER"),
@@ -457,6 +460,7 @@ class Ingest:
         # mmsi the way pend is.
         self.track = []         # (mmsi, t, lat, lon, sog, cog) awaiting commit
         self.selfpos = None
+        self.selfmove = (None, None)   # (sog kt, cog deg true) from RMC
         self.stats = {"lines": 0, "vdm": 0, "pos": 0, "name": 0, "vhf": 0,
                       "track": 0, "dropped": 0}
 
@@ -471,6 +475,21 @@ class Ingest:
             lo = nmea_latlon(f, 5) if RMC.match(sent) else nmea_latlon(f, 4)
             if ll is not None and lo is not None:
                 self.selfpos = (ll, lo)
+                # RMC carries speed (knots) and track made good (degrees
+                # true) in fields 7 and 8. GGA has neither, so a GGA fix
+                # leaves the last pair alone rather than blanking it.
+                if RMC.match(sent):
+                    try:
+                        sg = float(f[7]) if f[7] else None
+                    except (ValueError, IndexError):
+                        sg = None
+                    try:
+                        cg = float(f[8]) if f[8] else None
+                    except (ValueError, IndexError):
+                        cg = None
+                    if cg is not None and not 0 <= cg <= 360:
+                        cg = None
+                    self.selfmove = (sg, cg)
             return
         got = self.r.feed(sent)
         if not got:
@@ -524,10 +543,13 @@ class Ingest:
     def commit(self):
         if self.selfpos:
             self.db.execute(
-                "INSERT INTO ais_self(id,lat,lon,at) VALUES(1,?,?,?)"
+                "INSERT INTO ais_self(id,lat,lon,at,sog,cog)"
+                " VALUES(1,?,?,?,?,?)"
                 " ON CONFLICT(id) DO UPDATE SET lat=excluded.lat,"
-                " lon=excluded.lon, at=excluded.at",
-                (self.selfpos[0], self.selfpos[1], iso()))
+                " lon=excluded.lon, at=excluded.at,"
+                " sog=excluded.sog, cog=excluded.cog",
+                (self.selfpos[0], self.selfpos[1], iso(),
+                 self.selfmove[0], self.selfmove[1]))
         for mmsi, r in self.pend.items():
             cols = ["mmsi"] + list(r)
             vals = [mmsi] + [r[k] for k in r]

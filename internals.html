@@ -2367,7 +2367,9 @@ alongside the programs so they travel with the rest of the software.</p>
       <td>SQLite, WAL mode, written by <code>ais-ingest</code>.
           <code>ais_targets</code> is one row per vessel, overwritten in place
           and dropped two hours after her last report;
-          <code>ais_self</code> is our own position;
+          <code>ais_self</code> is our own position, with the speed and course
+          from the GPS's RMC sentence, also served on <code>/api/map_tick</code>
+          so the map's boat dot follows her;
           <code>ais_vessel</code> is the permanent registry of MMSI, name and
           ship type, written only when a report carries one and never pruned.
           See <a href="#aispage">AIS targets</a>.</td></tr>

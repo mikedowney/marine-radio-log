@@ -8958,7 +8958,7 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None,
     """
     delta = since_t is not None or since_h is not None
     a, w = _map_ro(ais_db_path(db_path)), _map_ro(db_path)
-    own = a.execute("SELECT lat, lon FROM ais_self WHERE id=1").fetchone()
+    own = _own_row(a)
     if not own or own["lat"] is None:
         raise MapUnavailable("no own position in ais_self")
 
@@ -9169,7 +9169,7 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None,
     # the AIS page reaches the map on the next poll rather than on the
     # next reload. favourite_mmsis() returns strings, which is what
     # DATA.now is keyed on.
-    out = {"own": {"lat": own["lat"], "lon": own["lon"]},
+    out = {"own": _own_dict(own),
            "favs": favourite_mmsis(db_path),
            "built": built_t, "maxHours": MAP_MAX_HOURS,
            # How far back tags and history reach, so the page knows when
@@ -9244,6 +9244,29 @@ def map_distress(w, floor_iso, own=None):
                                                r["lat"], r["lon"]), 1)
         out.append(item)
     return out
+
+
+def _own_row(a):
+    """The boat's own fix: position, when, and the speed and course the
+    GPS reported with it. sog and cog arrived later than lat and lon, so
+    a database the ingest has not yet migrated still answers -- without
+    them, and the page then draws a dot with no course line."""
+    try:
+        return a.execute("SELECT lat, lon, at, sog, cog FROM ais_self"
+                         " WHERE id=1").fetchone()
+    except sqlite3.Error:
+        return a.execute("SELECT lat, lon, at FROM ais_self"
+                         " WHERE id=1").fetchone()
+
+
+def _own_dict(r):
+    if not r or r["lat"] is None:
+        return None
+    k = r.keys()
+    return {"lat": r["lat"], "lon": r["lon"],
+            "at": r["at"] if "at" in k else None,
+            "sog": r["sog"] if "sog" in k else None,
+            "cog": r["cog"] if "cog" in k else None}
 
 
 def map_watermarks(db_path):
@@ -9391,7 +9414,16 @@ MAP_PAGE = r"""<!DOCTYPE html>
  .m.now.still:hover{border-color:#8FA6AE;background:#24404c}
  .fail{background:repeating-linear-gradient(45deg,#1a2a31 0 6px,
    #152228 6px 12px)}
- .m.me{width:17px;height:17px;background:#d9534f;border:2px solid #4a1210}
+ /* Our own boat: a purple dot with a course line. Purple because no
+    other mark uses it -- vessels run red to green, the interface is
+    cyan, this device is blue. The line is the GPS course over ground,
+    drawn only while she is moving, and it lengthens with speed. */
+ .m.me{width:17px;height:17px;background:#A259FF;border:2.5px solid #fff;
+   box-shadow:0 0 0 1.2px #2A1250}
+ .m.me .cl{position:absolute;left:calc(50% - 1.5px);bottom:50%;width:3px;
+   height:0;background:#A259FF;border-radius:2px;
+   box-shadow:0 0 0 1.5px #2A1250;transform-origin:50% 100%;
+   z-index:-1;pointer-events:none;display:none}
  #tip{position:absolute;z-index:40;max-width:340px;background:#102029;
    border:1px solid #3a6676;border-radius:6px;padding:8px 10px;
    font-size:12.5px;box-shadow:0 3px 14px #0009;display:none;
@@ -9402,6 +9434,12 @@ MAP_PAGE = r"""<!DOCTYPE html>
    font-size:17px;background:#102029dd;color:#D7E3E8;cursor:pointer;
    border:1px solid #22424f;border-radius:6px}
  #ctl button.on{background:#1b3f4edd;border-color:#7FD4E8;color:#7FD4E8}
+ /* Follow, paused: the map has been moved by hand, so it has stopped
+    tracking the boat. Amber with a badge; a tap re-centres. */
+ #ctl button.pause{border-color:#E8A21F;color:#E8A21F;position:relative}
+ #ctl button.pause::after{content:"";position:absolute;right:3px;top:3px;
+   width:6px;height:6px;border-radius:50%;background:#E8A21F}
+ #ctl button svg{display:block;margin:auto}
  /* The historical fleet is answered by the server, which sends
     vessels under way only, so this toggle has nothing to act on
     while the clock is scrubbed. Dimmed rather than removed: it is
@@ -9809,7 +9847,8 @@ MAP_PAGE = r"""<!DOCTYPE html>
   <div id="ctl"><button id="zin">+</button><button id="zout">&minus;</button>
    <button id="zall" title="fit">&#9635;</button>
    <button id="here" aria-pressed="false" title="show this device&#39;s own GPS position">&#9678;</button>
-   <button id="allv" aria-pressed="false" title="show every AIS target, including those at anchor or alongside (live view only)">&#9875;</button></div>
+   <button id="allv" aria-pressed="false" title="show every AIS target, including those at anchor or alongside (live view only)">&#9875;</button>
+   <button id="fol" aria-pressed="false" title="keep the map centred on the boat" hidden><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="4.2"/><circle cx="9" cy="9" r="1.2" fill="currentColor" stroke="none"/><path d="M9 1v3M9 14v3M1 9h3M14 9h3"/></svg></button></div>
   <div id="att"></div>
   <div id="legend"></div>
  </div>
@@ -10721,6 +10760,11 @@ function fleetLabel(d) {
 
 /* ---- marks -------------------------------------------------------- */
 let marks = [];
+// Our own boat's mark, kept so a new fix can move it without rebuilding
+// every other mark. Follow is 0 off, 1 following, 2 paused (the map was
+// moved by hand; a tap on the button re-centres).
+let ownMark = null;
+let follow = 0;
 // How long a DSC distress stays on the chart. Three hours, in three
 // hourly bands: red, amber, then grey before it goes.
 const DISTRESS_MAP_S = 3 * 3600;
@@ -10849,10 +10893,91 @@ function buildMarks() {
   // she is. The server has already withheld the position; this is the
   // page agreeing rather than throwing on a null.
   if (DATA.own && DATA.own.lat != null) {
-    add(DATA.own.lat, DATA.own.lon, 'me',
-        '<b>' + STATION + '</b><br><i>our position now</i>');
+    // add() returns the element; the mark record is the one it pushed.
+    const ownEl = add(DATA.own.lat, DATA.own.lon, 'me', ownTip());
+    ownMark = marks[marks.length - 1];
+    ownEl.appendChild(document.createElement('div')).className = 'cl';
+    ownCourse();
+  } else {
+    ownMark = null;
   }
+  folBtnState();
   allBtnState();
+}
+/* ---- our own boat: course line, live position, follow ---------------
+   The fix used to be read once, when the page opened, so the dot stayed
+   where she was while she moved. The tick now carries it. */
+const OWN_MOVING_KT = 0.5;      // the same "under way" line vessels use
+function ownTip() {
+  const o = DATA.own || {};
+  const mv = o.sog != null && o.sog >= OWN_MOVING_KT && o.cog != null;
+  return '<b>' + STATION + '</b><br><i>our position now</i>'
+    + (o.sog != null
+       ? '<br><i>' + o.sog.toFixed(1) + ' kt'
+         + (mv ? ' &middot; course ' + String(Math.round(o.cog) % 360)
+                   .padStart(3, '0') + '&deg;' : '') + '</i>'
+       : '');
+}
+function ownCourse() {
+  if (!ownMark) { return; }
+  const cl = ownMark.el.querySelector('.cl');
+  if (!cl) { return; }
+  const o = DATA.own || {};
+  if (o.sog == null || o.cog == null || o.sog < OWN_MOVING_KT) {
+    cl.style.display = 'none'; return;
+  }
+  // From the centre of the dot, so the first 11 px are hidden under it.
+  const len = 10 + 2 * Math.min(o.sog, 15) + 2;
+  cl.style.display = 'block';
+  cl.style.height = len.toFixed(0) + 'px';
+  cl.style.transform = 'rotate(' + o.cog.toFixed(0) + 'deg)';
+}
+function metresBetween(a, b) {
+  const rad = Math.PI / 180, R = 6371000;
+  const dy = (b.lat - a.lat) * rad;
+  const dx = (b.lon - a.lon) * rad * Math.cos((a.lat + b.lat) / 2 * rad);
+  return R * Math.sqrt(dx * dx + dy * dy);
+}
+let ownFullAt = null;           // where the ranges were last recomputed
+function applyOwn(o) {
+  if (!o || o.lat == null) { return false; }
+  const old = DATA.own;
+  const had = old && old.lat != null;
+  const dm = had ? metresBetween(old, o) : 1e9;
+  let dc = had && old.cog != null && o.cog != null
+    ? Math.abs(old.cog - o.cog) : (had && old.cog === o.cog ? 0 : 999);
+  if (dc > 180 && dc < 999) { dc = 360 - dc; }
+  const gate = x => x != null && x >= OWN_MOVING_KT;
+  const flip = had && gate(old.sog) !== gate(o.sog);
+  if (had && dm < 8 && dc < 4 && !flip) { return false; }
+  DATA.own = o;
+  if (!had || !ownMark) { return true; }       // first fix: full repaint
+  // Ranges and bearings in the panel and the tooltips are measured from
+  // her, so they go stale as she moves. Recomputing them rebuilds every
+  // mark, which a few metres do not warrant.
+  if (!ownFullAt) { ownFullAt = old; }
+  if (metresBetween(ownFullAt, o) > 150) { ownFullAt = o; return true; }
+  ownMark.lat = o.lat; ownMark.lon = o.lon;
+  ownMark.el.onmouseenter = () => showTip(ownTip(), ownMark.el, false);
+  ownCourse();
+  if (follow === 1) { centre = {lat: o.lat, lon: o.lon}; }
+  render();
+  return false;
+}
+function setFollow(n) {
+  follow = n;
+  folBtnState();
+}
+function folBtnState() {
+  const b = document.getElementById('fol');
+  if (!b) { return; }
+  b.hidden = !(DATA.own && DATA.own.lat != null);
+  b.classList.toggle('on', follow === 1);
+  b.classList.toggle('pause', follow === 2);
+  b.setAttribute('aria-pressed', follow === 1 ? 'true' : 'false');
+  b.title = follow === 1 ? 'following the boat \u2013 tap to stop'
+    : follow === 2 ? 'follow paused \u2013 tap to re-centre on the boat'
+    : 'keep the map centred on the boat';
 }
 function tagTip(t) {
   return '<b>' + esc(t.name) + '</b> &middot; ' + esc(t.ch)
@@ -12307,6 +12432,9 @@ function fillVessels() {
 }
 
 function refit() {
+  // Anything that re-frames the map on purpose -- fit-all, picking a
+  // vessel -- is the person looking elsewhere: stop tracking the boat.
+  if (follow === 1) { setFollow(2); }
   if (focusMmsi !== null && focusMmsi === vessel
       && focusVesselView(focusMmsi)) { return; }
   const pts = (DATA.own && DATA.own.lat != null)
@@ -12599,6 +12727,7 @@ mapEl.addEventListener('pointermove', e => {
     return;
   }
   if (!drag) return;
+  if (follow === 1) { setFollow(2); }       // moved by hand: stop following
   const v = viewport();
   centre = unproject(v.left + v.w / 2 - (e.clientX - drag.x),
                      v.top + v.h / 2 - (e.clientY - drag.y), z);
@@ -12619,6 +12748,11 @@ function zoomAt(cx, cy, dz) {
   const p = project(at.lat, at.lon, z);
   centre = unproject(p.x - (cx - m.left) + m.width / 2,
                      p.y - (cy - m.top) + m.height / 2, z);
+  // Following keeps the boat in the middle through a zoom; the zoom
+  // level is the person's own and is left as they set it.
+  if (follow === 1 && DATA.own && DATA.own.lat != null) {
+    centre = {lat: DATA.own.lat, lon: DATA.own.lon};
+  }
   hideTip(); render();
 }
 mapEl.addEventListener('wheel', e => {
@@ -12632,7 +12766,16 @@ document.getElementById('zout').onclick = () => {
   const m = mapEl.getBoundingClientRect();
   zoomAt(m.left + m.width / 2, m.top + m.height / 2, -1);
 };
-document.getElementById('zall').onclick = () => { focusMmsi = null; refit(); };
+document.getElementById('zall').onclick = () => {
+  setFollow(0); focusMmsi = null; refit();
+};
+document.getElementById('fol').onclick = () => {
+  if (follow === 1) { setFollow(0); return; }
+  if (!DATA.own || DATA.own.lat == null) { return; }
+  centre = {lat: DATA.own.lat, lon: DATA.own.lon};
+  setFollow(1);
+  hideTip(); render();
+};
 
 /* ---- this device's own GPS position --------------------------------
    Entirely local. The fix is never posted anywhere, never stored, and
@@ -13332,6 +13475,7 @@ function mergeOlder(d) {
 
 function mergeDelta(d) {
   let touched = false;
+  if (d.own && d.own.lat != null) { DATA.own = d.own; touched = true; }
 
   if (d.now) {
     for (const k of Object.keys(d.now)) { DATA.now[k] = d.now[k]; touched = true; }
@@ -13412,6 +13556,9 @@ async function pollOnce() {
     const tick = await (await fetch('/api/map_tick',
                                     {cache: 'no-store'})).json();
     if (!tick.ok || !tick.wm) { return; }
+    // Before the "nothing new" return: a boat that is moving and
+    // hearing nobody changes neither watermark, and was never redrawn.
+    if (tick.own && liveNow() && applyOwn(tick.own)) { repaintLive(); }
     const w = tick.wm, h = wmHave || {};
     if (w.t === h.t && w.h === h.h) { return; }   // nothing new
     // Still live? The answer took a moment, and the person may have
@@ -15917,10 +16064,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/map_tick":
             # The 0.6 ms question. Polled while the map is live.
             try:
-                self._send(200,
-                           json.dumps({"ok": True,
-                                       "wm": map_watermarks(
-                                           self.data.db_path)}).encode(),
+                tick = {"ok": True,
+                        "wm": map_watermarks(self.data.db_path)}
+                # Her own fix rides on the same cheap question. It is
+                # not in the watermarks: a boat that is moving and
+                # hearing nobody changes nothing they look at, and the
+                # page used to keep the dot where it opened. Withheld
+                # from anyone who may not be told where she is, exactly
+                # as the payload withholds it.
+                if self.own_allowed():
+                    try:
+                        tick["own"] = _own_dict(_own_row(
+                            _map_ro(ais_db_path(self.data.db_path))))
+                    except sqlite3.Error:
+                        pass
+                self._send(200, json.dumps(tick).encode(),
                            "application/json")
             except Exception as exc:
                 self._send(200,

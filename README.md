@@ -870,6 +870,24 @@ new. In the quiet case that is about 0.003% of one core. Polling stops while
 the replay is running, while the clock is parked in the past, and while the
 tab is hidden.
 
+### Our own boat
+
+The boat is a purple dot with a white ring: no other mark uses purple (vessels
+run red to green, the interface is cyan, this device is blue). While she is
+moving faster than half a knot a course line runs ahead of the dot, taken from
+the GPS's own course over ground and lengthening with speed up to 15 knots. The
+ingest keeps that speed and course beside the position in `ais_self`, read from
+the RMC sentence.
+
+Her position rides on the same ten-second tick as the watermarks, so the dot
+moves without a refresh. A boat that is moving and hearing nobody changes
+neither watermark, which is why the dot used to stay where the page opened it.
+Connections that may not see her position never receive it.
+
+The crosshair button under the zoom controls keeps the map centred on her. It
+leaves the zoom alone, turns amber if you pan away (tap it to re-centre), and
+the fit-all button turns it off. It is off by default.
+
 ---
 
 ## The AI brief (optional, and not offline)
