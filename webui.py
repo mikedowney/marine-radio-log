@@ -10911,7 +10911,7 @@ const OWN_MOVING_KT = 0.5;      // the same "under way" line vessels use
 function ownTip() {
   const o = DATA.own || {};
   const mv = o.sog != null && o.sog >= OWN_MOVING_KT && o.cog != null;
-  return '<b>' + STATION + '</b><br><i>our position now</i>'
+  return '<b>Our position</b>'
     + (o.sog != null
        ? '<br><i>' + o.sog.toFixed(1) + ' kt'
          + (mv ? ' &middot; course ' + String(Math.round(o.cog) % 360)
