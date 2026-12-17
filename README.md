@@ -5,6 +5,10 @@ listens to six or more channels **at once**, records every transmission as a
 separate audio file, transcribes it, and serves a phone-friendly log you can
 read from the cockpit or anywhere on your network.
 
+[![Watch the Radio Log video](https://img.youtube.com/vi/Np9qRkkQEzY/maxresdefault.jpg)](https://youtu.be/Np9qRkkQEzY)
+
+*Watch the video: Radio Log in action (YouTube).*
+
 ![The message log: seven voice channels and DSC received simultaneously, newest first, with a favourite's proximity alert in the header](docs/main_screen.jpg)
 
 ## Why not a scanner?
