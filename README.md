@@ -346,6 +346,13 @@ matter more than the ranking, and they still hold:
   are the ones least likely to survive, which is the single best argument for
   listening to the clip rather than reading the transcript.
 
+  The decoder's output is repaired after the fact: a garbled preamble such as
+  "Ponton, Ponton, Ponton" is rewritten to a clean PAN PAN. That repair only
+  fires when nothing but punctuation separates the repeats. A vessel hailed as
+  "Pan Spirit, Pan Spirit, Pan Spirit" has a repeated "pan" with a name between
+  the repeats, so it is left alone; an early version rewrote it as a PAN PAN and
+  swallowed two of the three names.
+
 Word error rate ranked the models almost backwards from how useful they turned
 out to be here. Position yield, agreement between engines in metres, and
 measured real-time factor are the numbers that decide.

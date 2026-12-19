@@ -188,8 +188,16 @@ PROWORD_HEAD = 160
 GAP_MAX = 24                 # characters between adjacent repetitions
 
 
-def _cluster(matches):
+def _cluster(matches, text=None, tight=False):
     """The run of adjacent repetitions, not every match in the head.
+
+    tight=True (with the text the matches came from) also ends a run when
+    a WORD sits between two hits. PAN PAN is said as "pan pan, pan pan,
+    pan pan": nothing but punctuation between the hits. A vessel hailed
+    as "Pan Spirit, Pan Spirit, Pan Spirit" has the same repeated "pan"
+    with the name between, and was rewritten to "PAN PAN, PAN PAN, PAN
+    PAN Spirit" -- an urgency call invented out of a ship's name, with
+    two of the three names deleted. Logged 18 Dec.
 
     A proword word can recur later in the preamble for innocent reasons --
     one real message reads "SECURITE, SECURITE, SECURITE San Diego, United
@@ -203,7 +211,12 @@ def _cluster(matches):
     """
     best, run = [], []
     for mo in matches:
-        if run and mo.start() - run[-1].end() > GAP_MAX:
+        split = run and mo.start() - run[-1].end() > GAP_MAX
+        if (run and tight and text is not None and not split
+                and re.search(r"[A-Za-z0-9]",
+                              text[run[-1].end():mo.start()])):
+            split = True
+        if split:
             if len(run) > len(best):
                 best = run
             run = []
@@ -263,7 +276,7 @@ def normalise_prowords(text):
     head = text[:PROWORD_HEAD]
 
     for canon, rx in PROWORDS_STRICT:
-        hits = _cluster(list(rx.finditer(head)))
+        hits = _cluster(list(rx.finditer(head)), head, canon == "PAN PAN")
         if len(hits) >= 2:
             run = _STATION_RUN.search(head, hits[-1].end())
             # A run far past the preamble is not part of it; the text in
@@ -293,7 +306,7 @@ def normalise_prowords(text):
     # every one a genuine garbled SECURITE, none on other traffic.
     # Logged 31 Oct.
     for canon, rx in PROWORDS_STRICT:
-        hits = _cluster(list(rx.finditer(head)))
+        hits = _cluster(list(rx.finditer(head)), head, canon == "PAN PAN")
         if len(hits) != 1:
             continue
         run = _STATION_RUN.search(head, hits[0].end())
