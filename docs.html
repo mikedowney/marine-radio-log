@@ -389,6 +389,19 @@ top of the page is still lit an hour and twenty minutes later.</figcaption></fig
   in. It is almost always right and it is labelled so you can tell.</p>
 </div>
 
+<h3 id="bleedtag">BLEEDOVER FROM</h3>
+
+<p>A powerful station close by can overload the receiver, which then hears
+faint copies of it on channels nobody spoke on. The words are usually wrong,
+because the copy is too weak to read. The purple <b>BLEEDOVER FROM</b> label
+marks a message like that and names the channel it really came from. It is
+applied when something far stronger came and went at exactly the same
+moments.</p>
+
+<p>These messages are hidden until you ask for them. Ch16, Ch22A and Ch70 are
+the exception, along with anything containing a distress word: they carry the
+label but are never hidden for it, in case the label is wrong.</p>
+
 <h3 id="tagging">Vessel names on messages</h3>
 
 <p>When a transmission names a vessel that AIS can see, the row carries her
@@ -433,9 +446,14 @@ same log.</p>
           hiding six of the ten acknowledgements in the 5&nbsp;December
           incident, including every one that carried the casualty's position.
           Ch70 rows now ignore both and are always listed.</td></tr>
-  <tr><td><b>Hide No Speech</b></td>
-      <td>Hides rows where nothing intelligible was found. The recording is
-          still there; it is only hidden from the list.</td></tr>
+  <tr><td><b>Hide No Speech, Bleedover</b></td>
+      <td>Steps through five settings: <b>Show All</b>, <b>Hide No
+          Speech</b>, <b>Hide No Speech, Bleedover</b> (where it starts),
+          <b>Hide Bleedover</b> and <b>Show Only Bleedover</b>. No speech
+          means nothing intelligible was found. <a href="#bleedtag">Bleedover</a>
+          is a faint copy of another channel. Either way the recording is
+          still there; it is only hidden from the list. Show Only Bleedover
+          ignores the two sliders.</td></tr>
   <tr><td>A muted speaker, where the download arrow goes</td>
       <td>The transmission is in the log but the recording has gone &mdash;
           aged out, or lost to a reboot before the recordings were moved to
@@ -783,6 +801,10 @@ losing your ticks, and <b>Ticked channels</b> goes back to them. <b>Tagged
 vessel only</b> shows just the selected vessel's traffic, and <b>No
 messages</b> clears it away entirely.</p>
 
+<p>At the top of the same list are the log page's five no-speech and bleedover
+settings, and sliders for readability and length. They affect only the message
+list, not the vessels on the map.</p>
+
 <p>Ch70 DSC starts unticked, because it is digital signalling with nothing to
 read. A DSC distress or urgency call still appears among your ticked channels,
 in red.</p>
@@ -1076,6 +1098,9 @@ have seen it.</p>
 back</b> offers the usual spans and <b>since last briefing</b>, which is the
 default: it works out the gap from the previous brief on disk, so consecutive
 briefs do not re-read the same traffic and report it twice.</p>
+
+<p>Messages with no transcript are never sent, and bleedover is left out unless
+you choose <b>include bleedover</b> or <b>only bleedover</b>.</p>
 
 <p>The heading over the channel boxes states the window and the total &mdash;
 <em>Channels heard in the last 12 hours (456 messages)</em> &mdash; and every

@@ -1019,6 +1019,83 @@ def vessel_tags(db_path, limit=4000):
     return data
 
 
+# Bleedover: a message that is a faint copy of a strong transmitter on
+# another channel, made inside an overloaded tuner. watchkeeper.py measures
+# every message against the whole band (see BandWatch) and stores the
+# numbers; what counts as a copy is decided here, so it can be tuned without
+# stopping the receiver. A copy keeps exact time with something far stronger.
+BLEED_TRACKS = 0.90
+BLEED_STRONGER_DB = 20.0
+# 25 kHz grid, MHz -> channel, over what one capture can hold. The ship side
+# only: a coast station's duplex transmit frequency is 4.6 MHz higher.
+MARINE_CH = {
+    "156.050": "Ch01A", "156.175": "Ch63A", "156.250": "Ch05A",
+    "156.275": "Ch65A", "156.300": "Ch06", "156.325": "Ch66A",
+    "156.350": "Ch07A", "156.375": "Ch67", "156.400": "Ch08",
+    "156.425": "Ch68", "156.450": "Ch09", "156.475": "Ch69",
+    "156.500": "Ch10", "156.525": "Ch70", "156.550": "Ch11",
+    "156.575": "Ch71", "156.600": "Ch12", "156.625": "Ch72",
+    "156.650": "Ch13", "156.675": "Ch73", "156.700": "Ch14",
+    "156.725": "Ch74", "156.750": "Ch15", "156.800": "Ch16",
+    "156.850": "Ch17", "156.875": "Ch77", "156.900": "Ch18A",
+    "156.925": "Ch78A", "156.950": "Ch19A", "156.975": "Ch79A",
+    "157.000": "Ch20A", "157.025": "Ch80A", "157.050": "Ch21A",
+    "157.075": "Ch81A", "157.100": "Ch22A", "157.125": "Ch82A",
+    "157.150": "Ch23A", "157.175": "Ch83A", "157.200": "Ch24",
+    "157.225": "Ch84", "157.250": "Ch25", "157.275": "Ch85",
+    "157.300": "Ch26", "157.325": "Ch86", "157.350": "Ch27",
+    "157.375": "Ch87", "157.400": "Ch28", "157.425": "Ch88A"}
+
+
+def bleed_rows(c, since):
+    """{(started_at, channel): {...}} for messages that look like copies."""
+    try:
+        rows = c.execute(
+            "SELECT started_at, channel, other_hz, stronger_db, tracks"
+            "  FROM band WHERE started_at >= ? AND tracks >= ?"
+            "   AND stronger_db >= ?",
+            (since, BLEED_TRACKS, BLEED_STRONGER_DB)).fetchall()
+    except sqlite3.Error:
+        return {}               # a receiver from before the band table
+    out = {}
+    for r in rows:
+        mhz = "%.3f" % (r[2] / 1e6)
+        out[(r[0], r[1])] = {"ch": MARINE_CH.get(mhz, mhz + " MHz"),
+                             "mhz": mhz, "db": round(r[3]),
+                             "tracks": round(r[4], 2)}
+    return out
+
+
+# Never left out of anything as bleedover, whatever was measured. The page
+# has the same two rules: NEVER_BLEED_HIDE and the distress words.
+_BLEED_KEEP_WORDS = ("mayday", "may day", "pan pan", "pan-pan", "distress",
+                     "sinking", "abandon", "overboard", "taking on water",
+                     "emergency")
+
+
+def bleed_clause(c, t, mode):
+    """(sql, args) to leave out bleedover ('hide') or keep only it ('only').
+
+    `t` is the name or alias of the history table in the caller's query.
+    """
+    if mode not in ("hide", "only"):
+        return "", []
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table'"
+                     " AND name = 'band'").fetchone():
+        return ("0", []) if mode == "only" else ("", [])
+    hit = ("EXISTS (SELECT 1 FROM band b WHERE b.started_at = {t}.started_at"
+           " AND b.channel = {t}.channel AND b.tracks >= ?"
+           " AND b.stronger_db >= ?)").format(t=t)
+    args = [BLEED_TRACKS, BLEED_STRONGER_DB]
+    if mode == "only":
+        return hit, args
+    keep = " OR ".join(["{t}.channel GLOB 'Ch16*'", "{t}.channel GLOB 'Ch22*'",
+                        "{t}.channel GLOB 'Ch70*'"]
+                       + ["{t}.transcript LIKE ?"] * len(_BLEED_KEEP_WORDS))
+    return ("(NOT %s OR %s)" % (hit, keep.format(t=t)),
+            args + ["%%%s%%" % w for w in _BLEED_KEEP_WORDS])
+
+
 def dsc_rows(db_path):
     """Cached wrapper. See _dsc_rows_raw for what it reads."""
     now = time.time()
@@ -1600,6 +1677,8 @@ class Data:
                 + CORR_JOIN.format(t="m")
                 + where +
                 " ORDER BY m.started_at DESC LIMIT ?", args).fetchall()
+            bleed = (bleed_rows(c, min(r["started_at"] for r in rows))
+                     if rows else {})
         out = []
         for r in rows:
             try:
@@ -1661,6 +1740,11 @@ class Data:
                         m["pos"] = (m.get("pos") or []) + [dp]
                         d["poslabel"] = dp["label"]
                         d["posnm"] = dp.get("nm")
+        if bleed:
+            for m, r in zip(out, rows):
+                b = bleed.get((r["started_at"], r["channel"]))
+                if b:
+                    m["bleed"] = b
         tags = vessel_tags(self.db_path)
         if tags:
             for m, r in zip(out, rows):
@@ -1846,7 +1930,7 @@ class Data:
 
 
     def export_channels(self, hours=None, min_quality=None,
-                        min_duration=None, text_only=False):
+                        min_duration=None, text_only=False, bleed=None):
         """Channel labels present in history, with their request key.
 
         `hours` narrows it to what has been heard recently. A channel that
@@ -1874,8 +1958,12 @@ class Data:
         if min_duration is not None:
             where.append("(duration_s IS NULL OR duration_s >= ?)")
             args.append(float(min_duration))
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
         with self._conn() as c:
+            sql, more = bleed_clause(c, "history", bleed)
+            if sql:
+                where.append(sql)
+                args.extend(more)
+            clause = (" WHERE " + " AND ".join(where)) if where else ""
             rows = c.execute(
                 "SELECT channel, COUNT(*) AS n,"
                 "       MIN(started_at) AS first, MAX(started_at) AS last"
@@ -1888,7 +1976,7 @@ class Data:
     def export(self, channels=None, t_from=None, t_to=None,
                limit=EXPORT_DEFAULT_LIMIT, order="desc", with_positions=False,
                audio_only=False, text_only=False, min_quality=None,
-               min_duration=None):
+               min_duration=None, bleed=None):
         """Rows from history, filtered, with audio availability resolved.
 
         `channels` is a list of exact history labels -- resolution from what
@@ -1925,6 +2013,11 @@ class Data:
         if min_duration is not None:
             where.append("(h.duration_s IS NULL OR h.duration_s >= ?)")
             args.append(float(min_duration))
+        with self._conn() as c:
+            sql, more = bleed_clause(c, "h", bleed)
+        if sql:
+            where.append(sql)
+            args.extend(more)
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         direction = "ASC" if str(order).lower() == "asc" else "DESC"
         limit = max(1, min(int(limit), EXPORT_MAX_LIMIT))
@@ -3408,6 +3501,9 @@ PAGE = r"""<!DOCTYPE html>
     color: var(--dim); border: 1px solid #24424D; vertical-align: 1px;
     font-variant-numeric: tabular-nums; text-decoration: none;
   }
+  .bleedmark { font-size: 9.5px; font-weight: 700; letter-spacing: .06em;
+    color: #C9B8F2; border: 1px solid #6F5CA6; border-radius: 3px;
+    padding: 0 5px; margin-left: 7px; white-space: nowrap; }
   .vessel .rl { font-size: 9px; color: var(--dimmer); letter-spacing: .08em; }
   .vessel .rng { color: var(--dimmer); }
  .vessel .st { cursor: help; }
@@ -3657,7 +3753,7 @@ PAGE = r"""<!DOCTYPE html>
                  aria-label="Minimum message length to show">
           <span class="cut" id="durLabel">&ge; 2s</span>
         </div>
-        <button class="toggle" id="hideEmpty" aria-pressed="false">Show All</button>
+        <button class="toggle" id="hideEmpty" aria-pressed="true">Hide No Speech, Bleedover</button>
         <button class="toggle" id="taggedOnly" aria-pressed="false">All Messages</button>
         <button class="toggle" id="autoplay" aria-pressed="false">AutoPlay Off</button>
         <select class="toggle win" id="winSel"
@@ -3720,7 +3816,16 @@ const nearChip = document.getElementById('nearChip');
 
 let msgs = [], shown = [], unmutedShown = [], channels = [], colors = {},
     skew = 0, playing = null, lastOk = 0;
-let hideEmpty = false, autoplay = false, taggedOnly = false;
+// What the first button steps through, in order. `empty` hides rows with
+// nothing intelligible; `bleed` is -1 to hide bleedover, 1 to show only it.
+const SHOW_MODES = [
+  { id: 'all',   label: 'Show All' },
+  { id: 'empty', label: 'Hide No Speech', empty: true },
+  { id: 'both',  label: 'Hide No Speech, Bleedover', empty: true, bleed: -1 },
+  { id: 'bleed', label: 'Hide Bleedover', bleed: -1 },
+  { id: 'only',  label: 'Show Only Bleedover', bleed: 1 },
+];
+let showMode = SHOW_MODES[2], autoplay = false, taggedOnly = false;
 // Channels a first-time visitor has switched off. Working traffic -- port
 // operations, calling, recreation -- is most of the volume and least of the
 // interest to someone who has just been sent the link. Anyone can tap a
@@ -3762,7 +3867,7 @@ try {
   const s = JSON.parse(localStorage.getItem('radiolog.filters') || '{}');
   if (typeof s.snr === 'number') snrCut.value = s.snr;
   if (typeof s.dur === 'number') durCut.value = s.dur;
-  hideEmpty = !!s.hideEmpty;
+  showMode = SHOW_MODES.find(x => x.id === s.show) || showMode;
   taggedOnly = !!s.taggedOnly;
   autoplay = !!s.autoplay;
   if (Array.isArray(s.muted)) muted = new Set(s.muted);
@@ -3773,7 +3878,7 @@ function saveFilters() {
   try {
     localStorage.setItem('radiolog.filters', JSON.stringify({
       snr: +snrCut.value, dur: +durCut.value,
-      hideEmpty, autoplay, taggedOnly, muted: [...muted],
+      show: showMode.id, autoplay, taggedOnly, muted: [...muted],
       panelOpen: panel.open }));
   } catch (e) { /* private mode; settings just will not persist */ }
 }
@@ -3810,8 +3915,8 @@ function drawHealth(h) {
 }
 
 function paintToggles() {
-  hideEmptyBtn.textContent = hideEmpty ? 'Hide No Speech' : 'Show All';
-  hideEmptyBtn.setAttribute('aria-pressed', hideEmpty);
+  hideEmptyBtn.textContent = showMode.label;
+  hideEmptyBtn.setAttribute('aria-pressed', showMode !== SHOW_MODES[0]);
   taggedBtn.textContent = taggedOnly ? 'Tagged Only' : 'All Messages';
   taggedBtn.setAttribute('aria-pressed', taggedOnly);
   autoplayBtn.textContent = autoplay ? 'AutoPlay On' : 'AutoPlay Off';
@@ -3827,6 +3932,13 @@ function paintToggles() {
 // "no speech" count should include them for the same reason.
 const noSpeech = m => !m.text && (m.status === 'empty' || m.status === 'error'
                                   || (m.dsc && !m.dsc.ok));
+
+// Bleedover is a judgement, so three channels are tagged but never hidden
+// for it: a mistake must not be able to bury a distress call, the Coast
+// Guard, or a DSC alert. Nor is anything else marked as distress.
+const NEVER_BLEED_HIDE = /^ch\s*(16|22a?|70)\b/i;
+const bleedHides = m => !!m.bleed && !NEVER_BLEED_HIDE.test(m.channel || '')
+  && !flagged(m) && !dscAlarm(m.dsc);
 
 // Tagged means a vessel was identified in it. Voice tags arrive on
 // m.vessels from the AIS matcher; a DSC burst carries its own on
@@ -4107,12 +4219,9 @@ function focusFromHash() {
     const target = msgs.find(x => x.id === id);
     snrCut.value = 0;
     durCut.value = 0;
-    hideEmpty = false;
-    hideEmptyBtn.textContent = 'Show All';
-    hideEmptyBtn.setAttribute('aria-pressed', 'false');
+    showMode = SHOW_MODES[0];
     taggedOnly = false;
-    taggedBtn.textContent = 'All Messages';
-    taggedBtn.setAttribute('aria-pressed', 'false');
+    paintToggles();
     muted.delete(target.channel);
     render();
     drawLegend();
@@ -4159,11 +4268,15 @@ function applyFilters() {
   // acknowledgements on 5 December, including every one that carried the
   // casualty's position.
   const ch70 = m => !!m.dsc || /\bch\s*70\b/i.test(m.channel || '');
-  const passes = m =>
+  // Copies are faint, so the quality slider hides most of them. When they
+  // are what was asked for, the sliders stand aside.
+  const only = showMode.bleed === 1;
+  const passes = m => only ? !!m.bleed && !(taggedOnly && !tagged(m)) :
     (ch70(m) || m.q === null || m.q === undefined || m.q >= cut) &&
     (ch70(m) || m.duration === null || m.duration === undefined
              || m.duration >= dur) &&
-    !(hideEmpty && noSpeech(m)) &&
+    !(showMode.empty && noSpeech(m)) &&
+    !(showMode.bleed === -1 && bleedHides(m)) &&
     !(taggedOnly && !tagged(m));
   shown = msgs.filter(m => passes(m) && !muted.has(m.channel));
   // Everything the sliders allow, muting aside. The legend counts from this,
@@ -4190,6 +4303,8 @@ function drawStats() {
   const filtered = msgs.length - shown.length;
   if (transcribing) parts.push(`${transcribing} transcribing`);
   if (empty)        parts.push(`${empty} no speech`);
+  const bleed = msgs.filter(m => m.bleed).length;
+  if (bleed)        parts.push(`${bleed} bleedover`);
   if (filtered)     parts.push(`${filtered} filtered`);
   statsEl.textContent = parts.join('  ');
 }
@@ -4242,7 +4357,9 @@ function render() {
   }
   if (!shown.length) {
     log.innerHTML = msgs.length
-      ? '<div class="empty">Every message is hidden by the filters above.</div>'
+      ? '<div class="empty">' + (showMode.bleed === 1 && !msgs.some(m => m.bleed)
+          ? 'No bleedover has been tagged in this window.'
+          : 'Every message is hidden by the filters above.') + '</div>'
       : '<div class="empty">Listening. Nothing heard yet.</div>';
     drawStats(); drawLegend();
     return;
@@ -4266,6 +4383,11 @@ function render() {
        <div><div class="chan">${esc(m.channel)}${snr(m)}${
             flagged(m) ? '<span class="verify">LISTEN</span>' : ''}${
             m.corrected ? '<span class="corrmark">EDITED</span>' : ''}${
+            m.bleed ? '<span class="bleedmark" title="' + esc('Probably not'
+              + ' on this channel. A signal ' + m.bleed.db + ' dB stronger on '
+              + m.bleed.ch + ' (' + m.bleed.mhz + ' MHz) came and went at the'
+              + ' same moments.') + '">BLEEDOVER FROM ' + esc(m.bleed.ch)
+              + '</span>' : ''}${
             vesselBadges(m)}</div>
             ${bodyCell(m, b)}</div>
        <div class="acts">${pin(m)}${dlCell(m)}</div>`;
@@ -4834,7 +4956,7 @@ taggedBtn.addEventListener('click', () => {
 });
 
 hideEmptyBtn.addEventListener('click', () => {
-  hideEmpty = !hideEmpty;
+  showMode = SHOW_MODES[(SHOW_MODES.indexOf(showMode) + 1) % SHOW_MODES.length];
   paintToggles(); saveFilters(); render(); drawLegend();
 });
 
@@ -7105,6 +7227,12 @@ def brief_query_from(params):
         if v > 0:
             parts.append("%s=%g" % (name, v))
 
+    raw = one("bleed").lower()
+    if raw:
+        if raw not in ("all", "hide", "only"):
+            raise ValueError("bleed must be all, hide or only")
+        parts.append("bleed=" + raw)
+
     if not parts:
         return None
     # A brief over messages with no transcript has nothing to read, so this
@@ -7383,6 +7511,10 @@ class BriefRunner:
             # export_query so an existing config does not have to be edited.
             if "positions=" not in query:
                 query += "&positions=1"
+            # Same reasoning. A copy of another channel's traffic, usually
+            # misread, is not something to brief on unless it was asked for.
+            if "bleed=" not in query:
+                query += "&bleed=hide"
             url = "http://127.0.0.1:%d/api/export?%s" % (port, query)
             with urllib.request.urlopen(url, timeout=120) as r:
                 export = json.loads(r.read().decode("utf-8"))
@@ -7965,6 +8097,11 @@ BRIEF_PAGE = r"""<!DOCTYPE html>
         <span class="sl">lasting &ge;
           <input type="range" id="mind" min="0" max="60" step="1">
           <b id="mindv">0 s</b></span>
+        <select id="bleed" title="Faint copies of a strong station on another channel">
+          <option value="hide">hide bleedover</option>
+          <option value="all">include bleedover</option>
+          <option value="only">only bleedover</option>
+        </select>
         <button type="button" id="freset">Reset to config</button>
       </div>
 
@@ -8082,6 +8219,7 @@ function filterParams() {
   var q = +el("minq").value, d = +el("mind").value;
   if (q > 0) { p.push("min_quality=" + q); }
   if (d > 0) { p.push("min_duration=" + d); }
+  p.push("bleed=" + el("bleed").value);
   return p.join("&");
 }
 
@@ -8109,7 +8247,9 @@ function describeFilters() {
   }
   el("fsummary").textContent = "Filters \u2014 " + who + ", " + when +
     ", readability " + fmtQ(+el("minq").value) +
-    ", lasting " + fmtDur(+el("mind").value);
+    ", lasting " + fmtDur(+el("mind").value) +
+    ({ hide: ", no bleedover", only: ", only bleedover" }[el("bleed").value]
+     || ", bleedover included");
   el("minqv").textContent = fmtQ(+el("minq").value);
   el("mindv").textContent = fmtDur(+el("mind").value);
   el("fquery").textContent = "/api/export?" + filterParams() + "&text=1";
@@ -8175,6 +8315,8 @@ function applyControls() {
   el("hours").value = opts.indexOf(h) !== -1 ? h : "24";
   el("minq").value = defaults.min_quality || 0;
   el("mind").value = defaults.min_duration || 0;
+  el("bleed").value = ["hide", "all", "only"].indexOf(defaults.bleed) >= 0
+    ? defaults.bleed : "hide";
 }
 
 function seedPicked() {
@@ -8217,6 +8359,7 @@ function refreshChannels(seed) {
   var q = +el("minq").value, d = +el("mind").value;
   if (q > 0) { p.push("min_quality=" + q); }
   if (d > 0) { p.push("min_duration=" + d); }
+  p.push("bleed=" + el("bleed").value);
   return fetch("/api/export/channels?" + p.join("&"))
     .then(function (r) { return r.json(); })
     .then(function (res) {
@@ -8253,7 +8396,7 @@ function loadFilters() {
     });
 }
 
-["hours", "minq", "mind"].forEach(function (id) {
+["hours", "minq", "mind", "bleed"].forEach(function (id) {
   // describeFilters is instant so the line under the controls keeps up
   // with the drag; the counts cost a query and wait for the drag to stop.
   el(id).addEventListener("input", function () {
@@ -9423,6 +9566,14 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None,
                 v = vt.get((r["iso"], ch))
                 if v:
                     r["vs"] = v
+        # And which are faint copies of a strong station elsewhere.
+        copies = bleed_rows(w, lo)
+        if copies:
+            for ch, rs in hist.items():
+                for r in rs:
+                    b = copies.get((r["iso"], ch))
+                    if b:
+                        r["bl"] = b["ch"]
 
     # The pinned vessels, sent whole rather than per-row. There are a
     # handful of them and the list changes a few times a month, so a
@@ -9922,6 +10073,19 @@ MAP_PAGE = r"""<!DOCTYPE html>
    border-top:1px solid #2b5666}
  #chpop .hd button{color:#7FD4E8;font-size:12px;letter-spacing:0;
    padding:5px 0 5px 14px}
+ #chfilt{padding:8px 12px 7px;border-bottom:1px solid #2b5666}
+ #chfilt select{width:100%;font:inherit;font-size:13px;color:#D7E3E8;
+   background:#16303c;border:1px solid #2d5665;border-radius:5px;
+   padding:6px 7px;margin:0 0 4px;max-width:none}
+ #chfilt label{display:flex;align-items:center;gap:9px;min-height:30px;
+   color:#8FA6AE;font-size:12.5px}
+ #chfilt label span{flex:none;width:72px}
+ #chfilt input{flex:1;min-width:0;margin:0;accent-color:#7FD4E8}
+ #chfilt b{flex:none;width:44px;text-align:right;font-weight:600;
+   color:#D7E3E8;font-variant-numeric:tabular-nums}
+ .e .bl{font-size:9.5px;font-weight:700;letter-spacing:.05em;color:#C9B8F2;
+   border:1px solid #6F5CA6;border-radius:3px;padding:0 4px;
+   white-space:nowrap}
  /* Only shown when channels are mixed, where a line without one is
     unreadable. On a single channel it would be the same word on every
     row. */
@@ -10277,7 +10441,22 @@ MAP_PAGE = r"""<!DOCTYPE html>
  <div id="log"><h2><span>Message Context</span>
   <button id="ctxch" type="button" aria-haspopup="true" aria-expanded="false"
    title="which messages to show"></button></h2>
-  <div id="chpop" role="group" aria-label="which messages to show" hidden></div>
+  <div id="chpop" role="group" aria-label="which messages to show" hidden>
+   <div id="chfilt">
+    <select id="cshow" aria-label="no speech and bleedover">
+     <option value="all">Show all</option>
+     <option value="empty">Hide no speech</option>
+     <option value="both">Hide no speech, bleedover</option>
+     <option value="bleed">Hide bleedover</option>
+     <option value="only">Show only bleedover</option>
+    </select>
+    <label><span>Readability</span><input type="range" id="cq" min="0"
+     max="100" step="5"><b id="cqv"></b></label>
+    <label><span>Lasting</span><input type="range" id="cd" min="0" max="30"
+     step="1"><b id="cdv"></b></label>
+   </div>
+   <div id="chrows"></div>
+  </div>
   <div id="logsub">click a message on the map</div>
   <div id="syncbar"><button id="synct" type="button"></button></div>
   <div id="logbody"><div id="empty">Tagged transmissions appear as
@@ -12514,6 +12693,33 @@ function setCh(ch, on) {
   if (!on) { off.push(ch); }
   prefs.choff = off;
 }
+/* What the panel leaves out of whichever channels it is showing: the same
+   choices, and the same defaults, as the log page. A distress call, and the
+   message that was clicked, are always shown. So is a copy on Ch16, 22A or
+   70, or one with a distress word in it: calling something bleedover is a
+   judgement, and a wrong one must not bury a mayday. */
+const CTX_SHOW = {all: {}, empty: {empty: 1}, both: {empty: 1, bleed: -1},
+                  bleed: {bleed: -1}, only: {bleed: 1}};
+const ctxShow = () => CTX_SHOW[prefs.show] ? prefs.show : 'both';
+const BLEED_KEEP = /^ch\s*(16|22a?|70)\b/i;
+const BLEED_WORDS = new RegExp('may ?day|pan[ -]?pan|distress|sinking|abandon'
+  + '|overboard|taking on water|emergency', 'i');
+function ctxKeep(r, ch) {
+  if (dscAlarmText(r, ch)) { return true; }
+  if (sel && sel.iso === r.iso && sel.ch === ch) { return true; }
+  const m = CTX_SHOW[ctxShow()];
+  // Copies are faint, so when they are what was asked for the sliders
+  // stand aside rather than hide most of them.
+  if (m.bleed === 1) { return !!r.bl; }
+  if (m.empty && !r.txt && (r.st === 'empty' || r.st === 'error')) {
+    return false;
+  }
+  if (m.bleed === -1 && r.bl && !BLEED_KEEP.test(ch)
+      && !BLEED_WORDS.test(r.txt || '')) { return false; }
+  if (isDsc(ch)) { return true; }      // both are measured on data there
+  return (r.q == null || r.q >= (prefs.cq || 0))
+      && (r.d == null || r.d >= (prefs.cd || 0));
+}
 // `ticked` narrows to the channel list. "Tagged vessel only" does not
 // use it: that asks for everything said to or by her, wherever it was.
 const ctxAllRows = ticked => {
@@ -12521,7 +12727,9 @@ const ctxAllRows = ticked => {
   Object.keys(DATA.hist).forEach(ch => {
     const quiet = isDsc(ch) || ticked ? !chOn(ch) : false;
     (DATA.hist[ch] || []).forEach(r => {
-      if (!quiet || dscAlarmText(r, ch)) { out.push({r: r, ch: ch}); }
+      if ((!quiet || dscAlarmText(r, ch)) && ctxKeep(r, ch)) {
+        out.push({r: r, ch: ch});
+      }
     });
   });
   out.sort((x, y) => x.r.ts - y.r.ts);
@@ -12550,7 +12758,8 @@ function ctxRows() {
     });
     return ctxAllRows().filter(e => want.has(e.ch + '\u0000' + e.r.iso));
   }
-  return (DATA.hist[ctxCh] || []).map(r => ({r: r, ch: ctxCh}));
+  return (DATA.hist[ctxCh] || []).filter(r => ctxKeep(r, ctxCh))
+    .map(r => ({r: r, ch: ctxCh}));
 }
 // What the panel calls the source it is showing, for the subtitle.
 function ctxWhat() {
@@ -12595,6 +12804,15 @@ function ctxEmptyNote() {
     return 'Every channel is switched off. Tick one in the channel list '
       + 'above.';
   }
+  if (ctxShow() === 'only') {
+    return 'No bleedover has been tagged on '
+      + (ctxCh === CTX_ALL || ctxCh === null ? 'those channels.'
+                                             : 'that channel.');
+  }
+  if (Object.keys(DATA.hist).some(ch => (DATA.hist[ch] || []).length
+      && (ctxCh === ch || (ctxList() && chOn(ch))))) {
+    return 'Every message is hidden by the filters above.';
+  }
   return 'No traffic is held for '
     + (ctxCh === CTX_ALL || ctxCh === null ? 'those channels'
                                            : 'that channel')
@@ -12612,7 +12830,30 @@ function showEmptyCtx(sub) {
    governs the panel cannot appear only when the panel is already
    filled. */
 const chPop = document.getElementById('chpop');
+const chRows = document.getElementById('chrows');
 const ctxList = () => ctxCh === CTX_ALL || ctxCh === null;
+const cShow = document.getElementById('cshow');
+const cQ = document.getElementById('cq'), cD = document.getElementById('cd');
+/* Outside the part that is rebuilt on every poll, or a slider would be
+   replaced under the finger dragging it. */
+function paintCtxFilters() {
+  cShow.value = ctxShow();
+  cQ.value = prefs.cq || 0; cD.value = prefs.cd || 0;
+  document.getElementById('cqv').textContent =
+    prefs.cq ? '\u2265 ' + prefs.cq + '%' : 'any';
+  document.getElementById('cdv').textContent =
+    prefs.cd ? '\u2265 ' + prefs.cd + ' s' : 'any';
+  const off = ctxShow() === 'only';
+  cQ.disabled = cD.disabled = off;
+}
+function setCtxFilter() {
+  prefs.show = cShow.value; prefs.cq = +cQ.value; prefs.cd = +cD.value;
+  savePrefs(); paintCtxFilters(); fillChannels(); refreshCtx();
+}
+cShow.addEventListener('change', setCtxFilter);
+cQ.addEventListener('input', setCtxFilter);
+cD.addEventListener('input', setCtxFilter);
+
 function fillChannels() {
   ctxSel.textContent = ctxList() ? chListWords()
     : ctxCh === CTX_VESSEL ? 'Tagged vessel'
@@ -12638,7 +12879,7 @@ function fillChannels() {
     + '<button type="button" data-all="0">None</button></span></div>'
     + chs.map(ch => {
       const n = (DATA.hist[ch] || [])
-        .filter(r => r.ts >= lo && r.ts <= hi).length;
+        .filter(r => r.ts >= lo && r.ts <= hi && ctxKeep(r, ch)).length;
       return '<div class="r"><button type="button" class="p'
         + (chOn(ch) ? ' on' : '') + '" aria-pressed="' + chOn(ch)
         + '" data-ch="' + esc(ch) + '"><i></i><span class="n">' + esc(ch)
@@ -12649,16 +12890,19 @@ function fillChannels() {
     }).join('');
   // Rewritten only when something changed: this runs on every poll, and
   // replacing a button between press and release loses the press.
-  if (chPop._html !== html) {
+  if (chRows._html !== html) {
     const top = chPop.scrollTop;
-    chPop._html = html; chPop.innerHTML = html; chPop.scrollTop = top;
+    chRows._html = html; chRows.innerHTML = html; chPop.scrollTop = top;
   }
 }
 
 function placeChPop() {
   const r = ctxSel.getBoundingClientRect();
   const H = window.innerHeight, W = window.innerWidth;
-  const below = H - r.bottom - 10, above = r.top - 10;
+  // The top bar is drawn over this, so room above ends where it does.
+  const bar = document.getElementById('bar');
+  const roof = bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0;
+  const below = H - r.bottom - 10, above = r.top - roof - 10;
   const up = below < 300 && above > below;
   chPop.style.maxHeight = Math.max(120, up ? above : below) + 'px';
   chPop.style.top = up ? 'auto' : (r.bottom + 4) + 'px';
@@ -12669,7 +12913,9 @@ function openChPop(on) {
   if (chPop.hidden === !on) { return; }
   chPop.hidden = !on;
   ctxSel.setAttribute('aria-expanded', on ? 'true' : 'false');
-  if (on) { fillChannels(); placeChPop(); chPop.scrollTop = 0; }
+  if (on) {
+    paintCtxFilters(); fillChannels(); placeChPop(); chPop.scrollTop = 0;
+  }
 }
 ctxSel.addEventListener('click', () => openChPop(chPop.hidden));
 document.addEventListener('pointerdown', e => {
@@ -12694,7 +12940,7 @@ function refreshCtx() {
   } else { showLiveTail(); }
 }
 
-chPop.addEventListener('click', e => {
+chRows.addEventListener('click', e => {
   const b = e.target.closest('button');
   if (!b) { return; }
   const d = b.dataset;
@@ -12811,6 +13057,9 @@ function renderCtx(rows, i, mixed, t, back) {
       + (r.q == null ? '' : ' &middot; ' + Math.round(r.q) + '%')
       + (mixed ? ' <span class="ch">' + esc(e.ch) + '</span>' : '')
       + vesselTags(r, hit ? t : null)
+      + (r.bl ? ' <span class="bl" title="probably a faint copy of a strong'
+         + ' station on ' + esc(r.bl) + '">BLEEDOVER FROM ' + esc(r.bl)
+         + '</span>' : '')
       + (r.ed ? ' <span class="ed">EDITED</span>' : '')
       + (r.mid == null ? '' : ' <span class="pl">&#9654;</span>')
       + '</div>'
@@ -16696,6 +16945,8 @@ class Handler(BaseHTTPRequestHandler):
                           else _one("hours", float, 24.0)),
                 "min_quality": _one("min_quality", float, 0.0),
                 "min_duration": _one("min_duration", float, 0.0),
+                "bleed": ((q.get("bleed") or ["hide"])[0].strip().lower()
+                          or "hide"),
                 "vessel_name": (cfg.get("vessel_name") or "").strip(),
                 "model": cfg.get("model"),
                 "export_query": cfg.get("export_query"),
@@ -17126,7 +17377,8 @@ class Handler(BaseHTTPRequestHandler):
                 chans = self.data.export_channels(
                     hours or None, _num("min_quality"), _num("min_duration"),
                     ((q.get("text") or ["0"])[0] or "0")
-                    not in ("0", "", "false", "no"))
+                    not in ("0", "", "false", "no"),
+                    ((q.get("bleed") or [""])[0] or "").strip().lower())
                 payload = {"channels": chans,
                            "total": sum(c["messages"] for c in chans),
                            "hours": round(hours, 3) if hours else None}
@@ -17256,6 +17508,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         # --- shape ---
+        bleed = (q.get("bleed") or ["all"])[0].strip().lower() or "all"
+        if bleed not in ("all", "hide", "only"):
+            bad("bleed must be all, hide or only", value=bleed)
+            return
         try:
             limit = int((q.get("limit") or [EXPORT_DEFAULT_LIMIT])[0])
         except ValueError:
@@ -17298,7 +17554,7 @@ class Handler(BaseHTTPRequestHandler):
                 channels=channels, t_from=t_from, t_to=t_to, limit=limit,
                 order=order, with_positions=want_pos, audio_only=audio_only,
                 text_only=text_only, min_quality=min_quality,
-                min_duration=min_duration)
+                min_duration=min_duration, bleed=bleed)
         except sqlite3.Error as e:
             self._send(503, json.dumps({"error": str(e)}).encode(),
                        "application/json")
@@ -17315,6 +17571,7 @@ class Handler(BaseHTTPRequestHandler):
             "text_only": text_only or None,
             "min_quality": min_quality,
             "min_duration": min_duration,
+            "bleed": bleed if bleed != "all" else None,
         }
         if min_quality is not None or min_duration is not None:
             # Say it in the file rather than only in the documentation: a

@@ -297,6 +297,25 @@ def test_am_demod_and_gate():
     print("AM demodulation + carrier gate: OK")
 
 
+def test_band_watch():
+    """A faint copy is traced to its source; a real call is not blamed."""
+    src, img, real = 156_675_000, 156_475_000, 156_425_000
+    copy = build_rf(24, {src: (900, .3, 8, 14), img: (900, .003, 8, 14)})
+    b = wk.BandWatch(CENTER)
+    for iq in copy:
+        b.add(iq)
+    r = b.explain(img, 2.0, 1.5)
+    assert r["other_hz"] == src and r["tracks"] > .95, r
+    assert 35 < r["stronger_db"] < 45, r
+    # The source keeps going; somebody else speaks briefly meanwhile.
+    b = wk.BandWatch(CENTER)
+    for iq in build_rf(24, {src: (900, .3, 2, 22), real: (700, .01, 8, 14)}):
+        b.add(iq)
+    r = b.explain(real, 2.0, 1.5)
+    assert r["other_hz"] is None or r["tracks"] < .9, r
+    print("band watch: OK")
+
+
 def test_preset_geometry():
     """Every channel must sit inside the usable capture window and land on a
     frequency offset the precomputed oscillator can represent exactly."""
@@ -334,6 +353,7 @@ if __name__ == "__main__":
     test_calibration_from_reference()
     test_calibration_refuses_occupied_reference()
     test_antenna_power_alarm()
+    test_band_watch()
     test_preset_geometry()
     test_am_demod_and_gate()
     test_am_adjacent_channel_rejection()

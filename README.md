@@ -57,6 +57,10 @@ keeping a watch on 16.
   cap on how much it reads.
 - **A readability score** (0–100) per message, derived from the spectral
   flatness of the audio, with a slider to hide the noise-only captures.
+- **Bleedover tagged and hidden.** A strong station nearby can leave faint,
+  garbled copies of itself on other channels. Those messages are marked with
+  the channel they came from and left out by default. See
+  [a note on tuner gain](#a-note-on-tuner-gain).
 - **Distress flagging** on keywords, so a mayday stands out in the log.
 - **Positions plotted.** Coordinates read out in a transmission are parsed and
   shown as map pins, filtered against where the receiver actually is — which it
@@ -259,6 +263,20 @@ the measured noise floor did not move at all, which means the receiver is
 ADC-limited rather than noise-limited there and every further step down is pure
 loss of sensitivity for no reduction in noise. `docs.html` §4.6.1 has the
 measurements.
+
+**What gets through is tagged.** With a transmitter close enough, no usable
+gain is low enough to stop every copy. So the receiver also measures the power
+on all 74 channels in the capture, whether or not it listens to them, for under
+1% of a core on a Pi 5. A message is tagged as bleedover when a signal at least
+20 dB stronger elsewhere came and went at the same moments, and the tag names
+that channel. In use here, one transmission on Ch73 was seen to open four other
+channels at once.
+
+The log, the map's message list and the AI brief hide tagged messages by
+default, and each can show them. Copies on Ch16, Ch22A and Ch70, and any with a
+distress word in them, are tagged but never hidden. It cannot see a source
+outside the capture, and tags are worked out as messages arrive, so older ones
+have none. `band_watch = false` under `[radio]` turns it off.
 
 ### What *not* to buy
 
@@ -870,7 +888,9 @@ position rather than a pixel, so panning and zooming leave it on the water.
 **The side log** tails live: the newest 100 lines across all channels, with new
 traffic appending as it arrives. The button at its top right opens a channel
 list: tick any mix, tap **only** for one channel, or choose the selected
-vessel's tagged traffic or nothing. The ticks are remembered per browser. Ch70
+vessel's tagged traffic or nothing. The same popup has the log's no-speech and bleedover
+choices and its readability and length sliders. All of it is remembered per
+browser. Ch70
 DSC starts unticked, because it is signalling rather than speech, but a DSC
 distress or urgency call is shown in the ticked list whether or not its channel
 is ticked. Clicking a pin holds the panel on that exchange; the live button

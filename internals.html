@@ -672,6 +672,37 @@ impossibility.</p>
   any change of home berth; do not copy 15.7 from this document.</p>
 </div>
 
+<h3 id="bandwatch">3.6.1.1 Tracing a copy to its source</h3>
+
+<p><code>BandWatch</code> takes a 2&nbsp;ms spectrum every 12.5&nbsp;ms and
+reads the power on every 25&nbsp;kHz channel in the capture, 74 of them. An FM
+carrier has a constant envelope, so so short a look is enough. It measures 0.78%
+of one core on a Pi&nbsp;5, against about 10% to demodulate a channel.</p>
+
+<p>When a message closes, <code>explain()</code> looks for signals at least
+10&nbsp;dB stronger than it and scores how well each kept time with it: the mean
+of how often this channel was above its quiet level while the other was on, and
+at that level while the other was off. If the other signal never let up around
+the message, it looks up to 8&nbsp;s further back. Where several score within
+0.05 of the best, the strongest is the source.</p>
+
+<p>The timing comes from the <em>strong</em> signal. The first version timed the
+copy itself, and a copy is faint enough to wobble: one scored 0.84 and was
+missed although its source had been found correctly at 60&nbsp;dB stronger.</p>
+
+<p>Results go to the <code>band</code> table with both power traces, so a new
+rule can be tried on what was really received. The decision is made in
+<code>webui.py</code>: <code>BLEED_TRACKS</code> (0.90) and
+<code>BLEED_STRONGER_DB</code> (20). In simulation, 2&ndash;3% of real calls
+made at random against a channel busy two thirds of the time were wrongly
+tagged, which is why Ch16, Ch22A, Ch70 and anything with a distress word are
+tagged but never hidden.</p>
+
+<p>It cannot name a source outside the capture, nor a product of two
+transmitters at once, which keeps time with neither. Any fault in it is logged
+and turns it off without disturbing the receiver.
+<code>[radio] band_watch = false</code> does the same on purpose.</p>
+
 <h3 id="gate">3.6.2 The pre-transcription gate, and why it is now open</h3>
 
 <div class="warn-box">
@@ -3562,6 +3593,10 @@ list regardless. Both it and <code>distress</code> are sent whole with every
 delta; the page used to ignore <code>distress</code> there, so a call heard
 with the map open was not marked until a reload.</p>
 
+<p>The channel list also holds the log&rsquo;s five show/hide choices and its
+two sliders, applied by <code>ctxKeep()</code> and saved in the map&rsquo;s own
+preferences. A clicked message and a DSC alarm always pass.</p>
+
 <h3 id="carryfull">Full screen from page to page</h3>
 
 <p>A browser leaves full screen when its document is replaced, and will not
@@ -3798,7 +3833,7 @@ page &mdash; <code>winSel</code> moves with it, so the control still states
 what is being shown &mdash; and a line above the log says what was done and
 when the message was. A null <code>span</code> means older than 48&nbsp;hours,
 which the log will not serve at any setting: the note hands off to
-<a href="#context">/context</a> when a <code>hid</code> exists, and to
+<a href="#contextpage">/context</a> when a <code>hid</code> exists, and to
 <a href="#searchpage">Search</a> when it does not. <code>found: false</code>
 means the row is gone entirely.</p>
 
@@ -3879,7 +3914,10 @@ something, so none has to carry the whole explanation.</p>
       cheaply than any measure of the audio. Around 2&nbsp;s removes most of
       them; a genuine "Roger, standing by" is about 1.5&nbsp;s, so going much
       above 3&nbsp;s starts costing real traffic.</li>
-  <li><strong>Hide No Speech</strong> and <strong>AutoPlay</strong>.</li>
+  <li><strong>Show / hide</strong>, five steps kept in
+      <code>SHOW_MODES</code> and saved as <code>show</code>: all, no speech,
+      no speech and bleedover (the default), bleedover, only bleedover; then
+      <strong>AutoPlay</strong>.</li>
   <li><strong>Channel legend</strong>, tappable to mute a channel. Two columns
       on a phone, three on a wide screen; below about 520&nbsp;px the
       frequencies give way so the channel names stay whole. The count beside
@@ -4189,6 +4227,10 @@ feed leaves out: <code>gain_db</code>, <code>rtf</code>,
   <tr><td><code>min_quality</code></td>
       <td>Readability floor, 0&ndash;100. See <a href="#gate">5.6.2</a> for
           what the number means.</td></tr>
+  <tr><td><code>bleed</code></td>
+      <td><code>all</code> (the default here), <code>hide</code> or
+          <code>only</code>. The AI brief sends <code>hide</code> unless told
+          otherwise.</td></tr>
   <tr><td><code>min_duration</code></td>
       <td>Shortest transmission to include, in seconds.</td></tr>
   <tr><td><code>positions</code></td>
@@ -5304,7 +5346,7 @@ The relevant values are plain globals, so the browser console will say which:</p
 
 <pre><code>msgs.length, shown.length, document.querySelectorAll('.row').length
 +snrCut.value        // 0 means the quality slider is filtering nothing
-hideEmpty            // true hides "no speech found" rows
+showMode.label       // what the show/hide button is set to
 [...muted]           // channels switched off from the legend
 </code></pre>
 

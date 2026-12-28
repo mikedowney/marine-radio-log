@@ -54,6 +54,7 @@ from datetime import datetime, timezone, timedelta
 
 import numpy as np
 import soundfile as sf
+from scipy.fft import fft as _fft
 from scipy.ndimage import minimum_filter1d, uniform_filter1d
 from scipy.signal import firwin, lfilter, lfilter_zi, upfirdn
 
@@ -227,6 +228,7 @@ FLATNESS_NOISE = 0.55
 # small INSERT every ten seconds -- about 8,600 rows a day, 60,000 and roughly
 # 3 MB a week -- which is negligible beside the database writes already
 # happening, and nothing beside the audio that tmpfs is keeping off the card.
+BAND_WATCH = True                # measure every channel's power; see BandWatch
 THERMAL_SAMPLE_S = 10.0          # seconds between temperature samples
 THERMAL_HISTORY_DAYS = 7.0       # samples older than this are dropped
 
@@ -1737,6 +1739,7 @@ STORAGE_OVERRIDES = {
 }
 
 RADIO_OVERRIDES = {
+    "band_watch": "BAND_WATCH",
     "primary_model": "PRIMARY_MODEL",
     "primary_quant": "PRIMARY_QUANT",
     "primary_model_path": "PRIMARY_MODEL_PATH",
@@ -3171,6 +3174,132 @@ def _dsp_workers():
     return max(1, min(4, (os.cpu_count() or 2) - 1))
 
 
+class BandWatch:
+    """Carrier power on every 25 kHz channel in the capture, all at once.
+
+    A transmitter close to the antenna overloads the tuner, which then makes
+    faint copies of it on other channels, typically 200 kHz away. The squelch
+    cannot tell a copy from a weak station. This can: a copy comes and goes at
+    exactly the same instants as something much stronger elsewhere.
+
+    Demodulating a channel to find that out costs about a tenth of a core.
+    This takes a 2 ms spectrum every 12.5 ms and reads all the channels off
+    it, whether or not the preset listens to them. An FM carrier has a
+    constant envelope, so so short a look is enough.
+
+    It only measures. Nothing is hidden or skipped on its account.
+    """
+    N = 4096                       # 500 Hz bins at 2.048 MSPS
+    PER_CHUNK = 20
+    HALF_HZ = 6000                 # half the width summed for one channel
+    PAD_S = 1.0                    # looked at either side of a message
+    LOOKBACK_S = 8.0               # and further back if the source never lets up
+    MIN_STRONGER_DB = 10.0
+
+    def __init__(self, center_hz):
+        fs = SDR_SAMPLE_RATE
+        edge = 0.45 * fs
+        lo = int(np.ceil((center_hz - edge) / 25000.0))
+        hi = int(np.floor((center_hz + edge) / 25000.0))
+        self.grid = np.arange(lo, hi + 1) * 25000
+        self.win = np.hanning(self.N).astype(np.float32)
+        self.norm = float(1.0 / (self.win.sum() ** 2))
+        k = np.round((self.grid - center_hz) / (fs / self.N)).astype(int)
+        w = int(self.HALF_HZ / (fs / self.N))
+        self.bins = (k[:, None] + np.arange(-w, w + 1)[None, :]) % self.N
+        self.dt = CHUNK_SECONDS / self.PER_CHUNK
+        self.ring = collections.deque(
+            maxlen=int((MAX_MESSAGE_S + 30.0) / CHUNK_SECONDS))
+        self.first = 0             # chunk number of ring[0]
+        self.seen = 0
+        self.spent = 0.0
+
+    def add(self, iq):
+        t0 = time.thread_time()
+        step = len(iq) // self.PER_CHUNK
+        x = np.stack([iq[i * step:i * step + self.N]
+                      for i in range(self.PER_CHUNK)]) * self.win
+        X = _fft(x, axis=1)[:, self.bins]
+        p = (X.real ** 2 + X.imag ** 2).sum(axis=2) * self.norm
+        if len(self.ring) == self.ring.maxlen:
+            self.first += 1
+        self.ring.append((10.0 * np.log10(p + 1e-14)).astype(np.float32))
+        self.seen += 1
+        self.spent += time.thread_time() - t0
+
+    def _frames(self, t0, t1):
+        a = max(int(t0 / CHUNK_SECONDS) - 1, self.first)
+        b = min(int(t1 / CHUNK_SECONDS) + 2, self.first + len(self.ring))
+        if b - a < 2:
+            return None, None
+        P = np.concatenate([self.ring[i - self.first] for i in range(a, b)])
+        t = a * CHUNK_SECONDS + (np.arange(len(P)) + 0.5) * self.dt
+        keep = (t >= t0) & (t <= t1)
+        return P[keep], t[keep]
+
+    def explain(self, freq_hz, start_s, dur_s):
+        """What was stronger than this message, and kept time with it.
+
+        Timed from the strong signal, not from the message. A copy is faint
+        and wobbles, so asking when IT was on gives ragged answers: the first
+        version did, and missed copies it had measured correctly. The source
+        is clean. The question is whether this channel was above its own
+        quiet level all the while the source was on, and at it otherwise.
+        """
+        me = int(np.argmin(np.abs(self.grid - freq_hz)))
+        end = start_s + dur_s + self.PAD_S
+        P, t = self._frames(start_s - self.LOOKBACK_S, end)
+        if P is None:
+            return None
+        inside = (t >= start_s) & (t <= start_s + dur_s)
+        if inside.sum() < 10:
+            return None
+        near = t >= start_s - self.PAD_S
+        level = np.median(P[inside], axis=0)
+        quiet = np.percentile(P, 5, axis=0)
+        out = {"own_db": float(level[me]),
+               "own_rise_db": float(level[me] - quiet[me]),
+               "other_hz": None, "stronger_db": None, "tracks": None,
+               "trace": None}
+        # A ninth of a second of smoothing: a copy can sit within the scatter
+        # of a single 2 ms look, but not of nine of them.
+        own = uniform_filter1d(P[:, me], 9, mode="nearest")
+        best = []
+        for j in range(len(self.grid)):
+            if j == me:
+                continue
+            p = P[:, j]
+            hi = np.percentile(p[inside], 75)
+            if hi - level[me] < self.MIN_STRONGER_DB or hi - quiet[j] < 10.0:
+                continue
+            on = p > (hi + quiet[j]) / 2
+            # Judge it over the message and a second either side. If the
+            # source never lets up in that time, look further back for when
+            # it did: one long call can be logged as several messages.
+            w = near if (~on[near]).sum() >= 20 else np.ones(len(t), bool)
+            up, down = w & on, w & ~on
+            if up.sum() < 10 or down.sum() < 20:
+                continue
+            base = np.median(own[down])
+            thr = base + max(1.5, min(3.0, (np.median(own[up]) - base) / 2))
+            tracks = 0.5 * ((own[up] > thr).mean() + (own[down] <= thr).mean())
+            best.append((float(tracks), float(hi - level[me]), j))
+        if not best:
+            return out
+        # A copy has company: the same transmitter shows up on several
+        # channels, all keeping time. The strongest of those is the source.
+        top = max(b[0] for b in best)
+        tr, strong, j = max((b for b in best if b[0] >= top - 0.05),
+                            key=lambda b: b[1])
+        # Both levels as they were, half-dB steps from -127, so the rule can
+        # be tried again later on what was really received. 160 bytes a
+        # second.
+        tb = np.clip((P[near][:, [me, j]] + 127.0) * 2.0, 0, 255)
+        out.update(other_hz=int(self.grid[j]), stronger_db=strong, tracks=tr,
+                   trace=tb.round().astype(np.uint8).T.tobytes())
+        return out
+
+
 class Channelizer:
     def __init__(self, center_hz: int, channels, mode: str = "nfm"):
         self.mode = mode
@@ -3353,6 +3482,24 @@ CREATE INDEX IF NOT EXISTS dsc_mmsi    ON dsc(self_id);
 """
 
 
+# What else was on the air while a message was being received, one row per
+# message. A separate table, keyed like history, so nothing that reads
+# messages or history has to know about it.
+BAND_SCHEMA = """
+CREATE TABLE IF NOT EXISTS band (
+    started_at  TEXT    NOT NULL,
+    channel     TEXT    NOT NULL,
+    own_db      REAL,              -- power on the message's own channel, dBFS
+    own_rise_db REAL,              -- above that channel's quiet level
+    other_hz    INTEGER,           -- the stronger signal that best tracks it
+    stronger_db REAL,              -- how much stronger that signal was
+    tracks      REAL,              -- 1.0 = came and went at the same instants
+    trace       BLOB,              -- both levels, 12.5 ms steps; BandWatch
+    PRIMARY KEY (started_at, channel)
+) WITHOUT ROWID;
+"""
+
+
 THERMAL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS thermal (
     ts       TEXT    PRIMARY KEY,
@@ -3415,6 +3562,10 @@ class Store:
             c.executescript(HISTORY_SCHEMA)
             c.executescript(THERMAL_SCHEMA)
             c.executescript(DSC_SCHEMA)
+            c.executescript(BAND_SCHEMA)
+            if "trace" not in {r[1] for r in
+                               c.execute("PRAGMA table_info(band)")}:
+                c.execute("ALTER TABLE band ADD COLUMN trace BLOB")
             have = {r[1] for r in c.execute("PRAGMA table_info(messages)")}
             for name, kind in MIGRATIONS:
                 if name not in have:
@@ -3549,6 +3700,20 @@ class Store:
         except sqlite3.Error as e:
             log.debug("thermal prune failed: %s", e)
             return 0
+
+    def insert_band(self, started_at, channel, b):
+        """What BandWatch measured during one message. Best effort."""
+        try:
+            c = self._conn()
+            with c:
+                c.execute("INSERT OR REPLACE INTO band (started_at, channel, own_db,"
+                          " own_rise_db, other_hz, stronger_db, tracks, trace)"
+                          " VALUES (?,?,?,?,?,?,?,?)",
+                          (started_at.isoformat(), channel, b["own_db"],
+                           b["own_rise_db"], b["other_hz"], b["stronger_db"],
+                           b["tracks"], b["trace"]))
+        except sqlite3.Error as e:
+            log.warning("could not store band measurement: %s", e)
 
     def insert_dsc(self, started_at, channel, path, result):
         """One row per Ch70 burst, decoded or not."""
@@ -4398,6 +4563,15 @@ class Watchkeeper:
         else:
             source = SdrSource(self.center_hz, record_path=self.record_path)
         chan = Channelizer(self.center_hz, self.channels, self.mode)
+        self.band = None
+        if BAND_WATCH and self.mode == "nfm":
+            try:
+                self.band = BandWatch(self.center_hz)
+                log.info("band watch: measuring %d channels, %.3f to %.3f MHz",
+                         len(self.band.grid), self.band.grid[0] / 1e6,
+                         self.band.grid[-1] / 1e6)
+            except Exception as e:                      # noqa: BLE001
+                log.warning("band watch is off: %s", e)
         source.start()
 
         stream_start = datetime.now(timezone.utc)
@@ -4434,6 +4608,18 @@ class Watchkeeper:
                 _w0 = time.perf_counter()
                 _c0 = time.thread_time()
                 iq = u8_to_complex(raw)
+                if self.band is not None:
+                    # Never worth a recording: any fault turns it off and
+                    # the receiver carries on without it.
+                    try:
+                        self.band.add(iq)
+                        if self.band.seen == 1200:
+                            log.info("band watch: %.2f%% of one core",
+                                     100.0 * self.band.spent
+                                     / (1200 * CHUNK_SECONDS))
+                    except Exception as e:              # noqa: BLE001
+                        log.warning("band watch stopped: %s", e)
+                        self.band = None
                 for msg in chan.process(iq, sample_index):
                     if not self.monitor:
                         self._emit(msg, stream_start, source.dropped_chunks)
@@ -4631,6 +4817,15 @@ class Watchkeeper:
         })
 
         dur = msg.audio.size / AUDIO_RATE
+        if getattr(self, "band", None) is not None:
+            try:
+                b = self.band.explain(msg.freq_hz,
+                                      msg.start_sample / AUDIO_RATE, dur)
+                if b:
+                    self.store.insert_band(started_at, msg.channel, b)
+            except Exception as e:                      # noqa: BLE001
+                log.warning("band watch could not explain row %d: %s",
+                            row_id, e)
         log.info("%-24s %5.1fs snr=%4.1fdB -> row %d",
                  msg.channel, dur, msg.snr_db, row_id)
 
