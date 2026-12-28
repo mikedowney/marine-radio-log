@@ -258,6 +258,12 @@ figures and both manuals &mdash; and it marks the page you are on, so the menu
 doubles as the title of the screen. There is nothing else to learn: whatever
 page you are looking at, the way to any other one is in the same place.</p>
 
+<p id="fullscreen">The button with four corners is <b>full screen</b>. It is
+beside the menu on most pages, at the right of the header on the log, and under
+the zoom controls on the map. It stays on as you move from page to page.
+Reloading the page ends it, and iPhones do not allow it, so there the button
+does not appear.</p>
+
 <figure><img src="docs/nav_menu.jpg" loading="lazy" alt="The menu open over the map, listing every page, with the page you are on marked and the chart credit at its foot.">
 <figcaption>The menu, open. The current page is marked, and entries that do
 not apply are simply absent.</figcaption></figure>
@@ -663,10 +669,11 @@ zoom controls frames everything currently drawn, for when framing the new
 data is what you actually want, and it is the only thing besides your own
 pan and zoom that will move you.</p>
 
-<p><b>Nautical</b> and <b>Satellite</b> switch the backdrop. The chart layer
-comes from an outside service, so it is the one part of the map that needs
-connectivity; the satellite imagery and everything drawn on top keep
-working.</p>
+<p><b>Nautical</b> and <b>Satellite</b> switch the backdrop. The charts are
+NOAA's, kept on the station once they have been fetched, so waters already
+saved appear quickly and without a connection. Somewhere new is slower the
+first time: a blurry enlargement shows until the sharp square arrives. The
+satellite imagery always comes from the internet.</p>
 
 <h3 id="allv">Showing everything, not just what is moving</h3>
 
@@ -770,9 +777,18 @@ measure to.</p>
 hundred messages, with new ones appearing at the bottom. If you scroll up to
 read something it stays put rather than dragging you back down.</p>
 
-<p>The dropdown above it chooses what to show: <b>all channels</b>, a single
-channel, <b>tagged vessel only</b> for just the selected vessel's traffic, or
-<b>no messages</b> to clear it away entirely. Clicking a dot on the map holds
+<p>The button above it opens the channel list. Tick as many channels as you
+like; your choice is remembered. <b>only</b> shows a single channel without
+losing your ticks, and <b>Ticked channels</b> goes back to them. <b>Tagged
+vessel only</b> shows just the selected vessel's traffic, and <b>No
+messages</b> clears it away entirely.</p>
+
+<p>Ch70 DSC starts unticked, because it is digital signalling with nothing to
+read. A DSC distress or urgency call still appears among your ticked channels,
+in red.</p>
+
+<p>On a phone held sideways the panel sits beside the map, and a button under
+the zoom controls hides it. Clicking a dot on the map holds
 the panel on that exchange; <b>live</b> releases it and the traffic resumes.</p>
 
 <p>While the replay is running the panel follows the clock instead, showing
@@ -1167,7 +1183,8 @@ whether the transmitter was close.</p>
           single fix. Obvious ones are filtered out of the track, but a live
           position has only itself to go on.</td></tr>
   <tr><td>The chart layer is blank</td>
-      <td>The chart service is external and sometimes unreachable. Switch to
+      <td>The area is not saved yet and NOAA's server is slow or
+          unreachable. Give it a minute, or switch to
           <b>Satellite</b>; everything drawn on top is unaffected.</td></tr>
   <tr><td><b>THROTTLED</b> will not clear</td>
       <td>The Pi is running hot for a long stretch. See the

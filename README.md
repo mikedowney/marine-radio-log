@@ -94,6 +94,13 @@ keeping a watch on 16.
 - **A thermal report**, because on a Pi this is a thermal problem as much as a
   radio one. It also graphs front-end bleedthrough, which is how you tell
   whether the tuner gain is right for where you are moored. See below.
+- **NOAA charts kept on the Pi.** Chart squares are served from local storage
+  and fetched from NOAA only where there is nothing saved yet, so the nautical
+  layer is quick at home and still works when you travel. See
+  [charts kept locally](#charts-kept-locally).
+- **Full screen, everywhere.** Every page has the button, and it stays full
+  screen as you move between pages. The map has its own layout for a phone held
+  sideways.
 - **One menu for every page.** The log, the map, the AIS page, search, export,
   the brief, the thermal report and both manuals hang off a single navigation
   menu rather than a row of header links that ran out of room.
@@ -379,7 +386,7 @@ python3 -m venv ~/venv_wx
 ~/venv_wx/bin/pip install -r requirements.txt
 
 # 4. The program files
-cp watchkeeper.py webui.py asr_engines.py ~/
+cp watchkeeper.py webui.py asr_engines.py chart_tiles.py ~/
 cp docs.html internals.html refresh.sh brief_prompt.txt ~/
 cp -r docs ~/                                      # the manual's screenshots
 cp ais_ingest.py ais_match.py dsc_decode.py ~/     # optional: AIS and DSC
@@ -776,6 +783,13 @@ The matcher works on several signals at once:
 The deliberate bias is towards tagging: a wrong name is visible at a glance,
 a missed hail is not.
 
+**Names are also repaired in the transcript itself.** The decoder has no idea
+what ships exist, so *Pan Spirit* can come out as *Panny Spirit*. `asr_engines.py`
+compares names against every vessel AIS has ever heard here, but only where
+something anchors them: straight after a vessel type (*motor tanker …*, *tug …*),
+or in an opening hail that says the name three times. It needs a clear winner,
+and every repair is noted on the message with what was actually heard.
+
 ### DSC
 
 `dsc_decode.py` decodes the digital selective calling traffic on Ch70. A DSC
@@ -854,9 +868,16 @@ position rather than a pixel, so panning and zooming leave it on the water.
 ![Measuring: a pin dropped offshore and a dashed leg to the cursor, reading 15.2 nm at 188 degrees true](docs/map_measure.jpg)
 
 **The side log** tails live: the newest 100 lines across all channels, with new
-traffic appending as it arrives. A dropdown chooses the source — all channels,
-one channel, only the selected vessel's tagged traffic, or nothing. Clicking a
-pin holds the panel on that exchange; the live button releases it.
+traffic appending as it arrives. The button at its top right opens a channel
+list: tick any mix, tap **only** for one channel, or choose the selected
+vessel's tagged traffic or nothing. The ticks are remembered per browser. Ch70
+DSC starts unticked, because it is signalling rather than speech, but a DSC
+distress or urgency call is shown in the ticked list whether or not its channel
+is ticked. Clicking a pin holds the panel on that exchange; the live button
+releases it.
+
+**On a phone held sideways** the bar shrinks to one row and the messages sit
+beside the map. A button on the map hides them.
 
 **Custom vessel types.** AIS ship type is a code the vessel broadcasts about
 herself, often missing and sometimes wrong, and it never says the thing you
@@ -865,6 +886,34 @@ words — *Buddy boat*, *Harbour patrol* — from the AIS page. The broadcast ty
 is kept and shown on hover.
 
 ![The AIS page: favourites pinned at the top with their own type names, then every other target by distance](docs/ais_targets.jpg)
+
+### Charts kept locally
+
+NOAA's chart server draws every square when it is asked. Measured in December
+2026, one 256-pixel square took 14–23 seconds at middle zooms, and nothing was
+kept. `chart_tiles.py` sits in between: a saved square is served at once, a
+missing one is fetched, shown and kept, and anything over 30 days old is
+refreshed in the background. While a square is on its way the map shows an
+enlargement of the nearest coarser one.
+
+It works with no preparation, but the first look at anywhere is slow. To fill
+your own area ahead of time, with the AIS ingest already knowing your position:
+
+```bash
+~/venv_wx/bin/python ~/chart_tiles.py seed --miles 150    # inside tmux
+~/venv_wx/bin/python ~/chart_tiles.py status
+```
+
+150 miles took about ten hours and 318 MB here. The full radius is covered to
+zoom 15, with tighter rings for the two closest zooms (60 and 25 miles). It can
+be stopped and restarted; it skips what it has. Pillow is needed for seeding.
+
+Guests on the public link get saved squares only, from a box around your
+position rounded to a whole degree, so the cache does not give the boat away.
+Outside the box their browser asks NOAA directly.
+
+Satellite imagery is not stored: its terms do not allow it, so that layer
+always needs a connection. **Charts here are not for navigation.**
 
 ### Keeping it current without melting the Pi
 
@@ -1083,6 +1132,7 @@ troubleshooting.
 | `watchkeeper.py` | The receiver: DSP, squelch, recording, scheduling, storage |
 | `asr_engines.py` | The two-pass transcription layer: Parakeet, `medium.en`, and the rules that decide which clip gets which |
 | `webui.py` | The web interface — standard library only, no framework |
+| `chart_tiles.py` | The local store of NOAA chart squares, and the command that fills it |
 | `ais_ingest.py` | AIS reception: NMEA in, the target, vessel and track stores out |
 | `ais_decode.py` | The AIS message decoder `ais_ingest.py` reads NMEA with: types 1/2/3 and 18/19 for position, 5 and 24 for name and ship type |
 | `ais_match.py` | Matching transmissions to vessels by name |

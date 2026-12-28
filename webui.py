@@ -44,6 +44,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import watchkeeper as wk
 from watchkeeper import TARGET_RMS
+try:
+    import chart_tiles
+except ImportError:             # optional: the map then asks NOAA directly
+    chart_tiles = None
 
 log = logging.getLogger("webui")
 
@@ -3231,6 +3235,17 @@ PAGE = r"""<!DOCTYPE html>
   details[open] .chev { transform: rotate(45deg); }
   @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
 
+  /* Full screen. Tall enough for a thumb; the negative margins take the
+     height back, so the row is no deeper than it was. */
+  .fullb { flex: none; align-self: center; width: 34px; height: 32px;
+    margin: -6px 0; padding: 0; display: flex; align-items: center;
+    justify-content: center; background: none; border: 0; border-radius: 5px;
+    color: var(--dim); cursor: pointer;
+    -webkit-tap-highlight-color: transparent; }
+  .fullb[hidden] { display: none; }
+  .fullb:hover, .fullb[aria-pressed="true"] { color: var(--text); }
+  .fullb:focus-visible { outline: 2px solid var(--text); }
+
   /* Modes that are on while the panel is shut have to stay visible, or the
      log looks quiet when it is only being filtered. */
   .chip {
@@ -3340,7 +3355,7 @@ PAGE = r"""<!DOCTYPE html>
     grid-template-columns: 3px minmax(56px, max-content) 1fr auto;
     gap: 0 11px;
     align-items: start;
-    padding: 9px 14px 10px 11px;
+    padding: 5px 14px 5px 11px;
     border-bottom: 1px solid var(--rule);
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
@@ -3357,19 +3372,19 @@ PAGE = r"""<!DOCTYPE html>
   .row.playing { background: var(--panel); }
 
   /* The colour bar is the channel identifier, not decoration. */
-  .bar { align-self: stretch; border-radius: 2px; min-height: 34px; }
+  .bar { align-self: stretch; border-radius: 2px; min-height: 30px; }
 
   .age {
-    font-size: 20px; font-weight: 500; letter-spacing: -.02em;
-    white-space: nowrap;
+    font-size: 16px; font-weight: 500; letter-spacing: -.01em;
+    line-height: 1.2; white-space: nowrap;
     font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1;
     color: var(--text); padding-top: 1px;
   }
   .row.old .age { color: var(--dim); }
-  .meta { font-size: 11.5px; color: var(--dimmer); font-variant-numeric: tabular-nums; }
+  .meta { font-size: 11px; line-height: 1.4; color: var(--dimmer); font-variant-numeric: tabular-nums; }
   /*__MAPLINK_CSS__*/
 
-  .chan { font-size: 12.5px; color: var(--dim); margin-bottom: 2px; }
+  .chan { font-size: 12px; line-height: 1.35; color: var(--dim); margin-bottom: 1px; }
   /* Signal quality sits with the channel name because the two answer one question
      together: which channel, and was it strong enough to trust. */
   .snr { color: var(--dimmer); font-variant-numeric: tabular-nums;
@@ -3388,7 +3403,7 @@ PAGE = r"""<!DOCTYPE html>
 /* rlog:dsc-show v5 end */
   .vessel {
     display: inline-flex; gap: 5px; align-items: baseline;
-    margin-left: 7px; padding: 1px 6px; border-radius: 3px;
+    margin-left: 7px; padding: 0 6px; border-radius: 3px;
     font-size: 10.5px; letter-spacing: .03em; background: #172D35;
     color: var(--dim); border: 1px solid #24424D; vertical-align: 1px;
     font-variant-numeric: tabular-nums; text-decoration: none;
@@ -3411,7 +3426,7 @@ PAGE = r"""<!DOCTYPE html>
   .vessel:hover .nm { text-decoration: underline; }
 
   .verify {
-    display: inline-block; margin-left: 7px; padding: 1px 6px;
+    display: inline-block; margin-left: 7px; padding: 0 6px;
     border-radius: 3px; font-size: 10.5px; letter-spacing: .03em;
     background: #8C3B32; color: #F4DDD9; vertical-align: 1px;
   }
@@ -3420,7 +3435,7 @@ PAGE = r"""<!DOCTYPE html>
   /* After .playing and .flagged so a selected row still reads as selected
      while it is playing or flagged: equal specificity, source order decides. */
   .row.picked { background: rgba(127,178,196,.15); }
-  .text { font-size: 15px; line-height: 1.35; }
+  .text { font-size: 15px; line-height: 1.28; }
   .text.quiet { color: var(--dimmer); font-style: italic; }
   .text.low::after {
     content: " (unclear)"; color: var(--dimmer); font-style: italic;
@@ -3595,7 +3610,9 @@ PAGE = r"""<!DOCTYPE html>
      the pin became a fifth column and pushed the download onto its own row. */
   .acts { display:flex; flex-direction:column; align-items:center; gap:2px;
     align-self:start; }
-  .acts .dl { margin:0; }
+  /* The tap area overhangs the row's padding, so it stays thumb-sized
+     without setting how tall a row is. */
+  .acts .dl { margin:-4px 0; }
   .nmlab { font-size:10.5px; line-height:1; color:var(--dimmer);
     white-space:nowrap; letter-spacing:.01em; }
   .pin { color:var(--accent); opacity:.85; display:flex; align-items:center;
@@ -3620,6 +3637,11 @@ PAGE = r"""<!DOCTYPE html>
                          " show her on the map"></button>
       <span class="chip" id="autoChip" hidden>AUTO</span>
       <span class="stats" id="stats">connecting</span>
+      <button type="button" class="fullb" id="full" aria-pressed="false"
+              title="full screen" aria-label="full screen" hidden><svg
+        width="18" height="18" viewBox="0 0 18 18" fill="none"
+        stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+        stroke-linejoin="round"><path/></svg></button>
       <span class="chev"></span>
     </summary>
     <div class="panel">
@@ -3674,6 +3696,12 @@ const log = document.getElementById('log');
 const legend = document.getElementById('legend');
 const player = document.getElementById('player');
 const pip = document.getElementById('pip');
+
+/* Full screen, the same button the map has. It sits in the <summary>, so
+   it must not also open the panel; pageFull (beside the menu's script)
+   sees to that. iPhones do not offer full screen to web pages, and there
+   the button stays hidden. */
+if (window.pageFull) { pageFull.bind(document.getElementById('full')); }
 const statsEl = document.getElementById('stats');
 const snrCut = document.getElementById('snrCut');
 const durCut = document.getElementById('durCut');
@@ -3872,7 +3900,8 @@ nearChip.addEventListener('click', e => {
   if (!near.length) { return; }
   // The map, not the log: the question this chip raises is where she
   // is, and the log cannot answer that.
-  location.href = '/map?mmsi=' + encodeURIComponent(near[0].mmsi);
+  const to = '/map?mmsi=' + encodeURIComponent(near[0].mmsi);
+  if (window.pageFull) { pageFull.go(to); } else { location.href = to; }
 });
 
 function drawFavs(now) {
@@ -6450,6 +6479,22 @@ NAV_CSS = """<style>
 .navm ul a:hover{background:rgba(127,212,232,.14)}
 .navm ul a[aria-current="page"]{color:var(--accent, #7FD4E8);font-weight:600}
 .navm ul a[aria-current="page"]::after{content:" \\2022";opacity:.8}
+/* Full screen, beside the menu. Selectors carry the nav's class so no
+   page's own button rule can restyle it. */
+.navm.wf{display:inline-flex;align-items:stretch;gap:6px}
+.navm button.navf{display:inline-flex;align-items:center;
+  justify-content:center;width:32px;min-width:0;margin:0;padding:0;
+  border-radius:5px;border:1px solid var(--rule, var(--line, #2d5665));
+  color:var(--dim, var(--muted, #8FA6AE));
+  background:var(--panel, #16303c);cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+.navm button.navf[hidden]{display:none}
+.navm button.navf svg{display:block;flex:none;width:17px;height:17px;
+  margin:0;padding:0;border:0;background:none}
+.navm button.navf:hover,.navm button.navf[aria-pressed="true"]{
+  color:var(--text, #D7E3E8);border-color:var(--accent, #7FD4E8)}
+.navm button.navf:focus-visible{outline:2px solid var(--accent, #7FD4E8);
+  outline-offset:1px}
 /* The menu opens over a chart on the map page and over a table on the
    others, so it has to sit above both.  The map's tile layer is the one
    that has eaten a click before now. */
@@ -6481,6 +6526,164 @@ NAV_CSS = """<style>
 .hrow > a:hover, .docbar > a:hover, .bar > a:not(.btn):hover,
 .presets > a:hover{color:var(--text, #D7E3E8);text-decoration:underline}
 </style>"""
+
+# The full-screen button for every page but the log and the map, which have
+# their own where their layouts want it. Hidden until the script finds the
+# browser allows it: iPhones do not offer full screen to web pages.
+NAV_OWN_FULL = ("/", "/map")
+NAV_FULL = """<button type="button" class="navf" aria-pressed="false" hidden>\
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" \
+stroke="currentColor" stroke-width="1.8" stroke-linecap="round" \
+stroke-linejoin="round" aria-hidden="true"><path/></svg></button>"""
+# Full screen, and keeping it from page to page.
+#
+# A browser leaves full screen when the document that asked for it is
+# replaced, and will not let the next one ask without a fresh tap. So
+# while full screen is on, a link to another of our pages does not replace
+# this document: it stays as an empty shell holding the full screen, and
+# the page is opened in a frame that fills it. The address bar, the title,
+# Back and reload are all kept in step, so nothing else can tell. Out of
+# full screen, links are ordinary links, and the first one followed also
+# drops the shell.
+#
+# window.pageFull is used by every page's button, including the log's and
+# the map's own.
+NAV_FULL_JS = r"""<script>
+(function () {
+  var PAGES = ["/", "/search", "/brief", "/export", "/usage", "/ais", "/map",
+    "/report", "/docs", "/docs.html", "/internals", "/internals.html",
+    "/context"];
+  var host = null;               // the shell's window, when we are inside it
+  try {
+    if (window.parent !== window && window.parent.__fullShell) {
+      host = window.parent;
+    }
+  } catch (e) { host = null; }
+  var D = host ? host.document : document, R = D.documentElement;
+  var on = function () {
+    return !!(D.fullscreenElement || D.webkitFullscreenElement);
+  };
+  var frame = null;
+
+  function shell(url) {
+    window.__fullShell = true;
+    // What this page was doing stops here, as it would have if it had
+    // been left: no polling, no timers, no recording playing on behind.
+    var last = window.setTimeout(function () {}, 0);
+    for (var i = 1; i <= last; i += 1) {
+      window.clearTimeout(i); window.clearInterval(i);
+    }
+    window.setTimeout = window.setInterval = function () { return 0; };
+    window.requestAnimationFrame = function () { return 0; };
+    window.fetch = function () { return new Promise(function () {}); };
+    HTMLMediaElement.prototype.play = function () {
+      return Promise.resolve();
+    };
+    document.querySelectorAll("audio,video").forEach(function (m) {
+      m.pause(); m.removeAttribute("src");
+    });
+    var st = document.createElement("style");
+    st.textContent = "html,body{overflow:hidden!important;margin:0!important;"
+      + "overscroll-behavior:none!important}"
+      + "body>*:not(#fullframe){display:none!important}"
+      + "#fullframe{position:fixed;inset:0;width:100%;height:100%;border:0;"
+      + "background:#0B1418}";
+    document.head.appendChild(st);
+    history.pushState({full: 1}, "", url);
+    frame = document.createElement("iframe");
+    frame.id = "fullframe";
+    frame.setAttribute("allow", "autoplay; geolocation; clipboard-write");
+    frame.addEventListener("load", function () {
+      try {
+        var w = frame.contentWindow;
+        if (w.location.href === "about:blank") { return; }
+        document.title = w.document.title;
+        if (w.location.href !== location.href) {
+          history.replaceState({full: 1}, "", w.location.href);
+        }
+        w.focus();
+      } catch (e) {}
+    });
+    frame.src = url;
+    document.body.appendChild(frame);
+    // Back past the first framed page is the page the shell itself was.
+    window.addEventListener("popstate", function (e) {
+      if (!(e.state && e.state.full)) {
+        frame.contentWindow.location.replace(location.href);
+      }
+    });
+    // Only this document is told that full screen came or went.
+    var tell = function () {
+      try {
+        frame.contentDocument.dispatchEvent(new Event("fullscreenchange"));
+      } catch (e) {}
+    };
+    document.addEventListener("fullscreenchange", tell);
+    document.addEventListener("webkitfullscreenchange", tell);
+  }
+
+  /* Open one of our own pages, keeping full screen if it is on. */
+  function go(url) {
+    if (host) {
+      if (on()) { location.href = url; } else { host.location.href = url; }
+    } else if (on()) { shell(url); } else { location.href = url; }
+  }
+
+  document.addEventListener("click", function (e) {
+    if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey
+        || e.shiftKey || e.altKey) { return; }
+    var a = e.target.closest && e.target.closest("a[href]");
+    if (!a || a.hasAttribute("download")
+        || !/^https?:$/.test(a.protocol)) { return; }
+    var ours = a.origin === location.origin
+      && PAGES.indexOf(a.pathname) >= 0;
+    if (!ours) {
+      // Somebody else's site must not open inside our frame.
+      if (host && !a.target && a.origin !== location.origin) {
+        e.preventDefault(); host.location.href = a.href;
+      }
+      return;
+    }
+    if (a.hash && a.pathname === location.pathname
+        && a.search === location.search) { return; }
+    // Links meant for a new tab stay in this one while full screen is
+    // on, since a new tab is not full screen. Back returns.
+    if (a.target && a.target !== "_self" && !on()) { return; }
+    if (!host && !on()) { return; }
+    e.preventDefault(); go(a.href);
+  });
+
+  window.pageFull = {
+    on: on, go: go,
+    ok: !!(D.fullscreenEnabled || D.webkitFullscreenEnabled),
+    /* Make `b` the button. `then` runs after each change. */
+    bind: function (b, then) {
+      var show = function () {
+        var f = on();
+        b.setAttribute("aria-pressed", f ? "true" : "false");
+        b.title = f ? "leave full screen" : "full screen";
+        b.setAttribute("aria-label", b.title);
+        b.querySelector("path").setAttribute("d", f
+          ? "M7 2v5H2M11 2v5h5M7 16v-5H2M11 16v-5h5"
+          : "M2 6V2h4M12 2h4v4M2 12v4h4M12 16h4v-4");
+        if (then) { then(f); }
+      };
+      b.addEventListener("click", function (e) {
+        e.preventDefault(); e.stopPropagation();
+        var p = on() ? (D.exitFullscreen || D.webkitExitFullscreen).call(D)
+          : (R.requestFullscreen || R.webkitRequestFullscreen).call(R);
+        if (p && p.catch) { p.catch(function () {}); }
+      });
+      document.addEventListener("fullscreenchange", show);
+      document.addEventListener("webkitfullscreenchange", show);
+      b.hidden = !window.pageFull.ok;
+      show();
+    }
+  };
+  var own = document.querySelector(".navf");
+  if (own) { window.pageFull.bind(own); }
+})();
+</script>"""
 
 NAV_JS = """<script>
 (function () {
@@ -6569,13 +6772,15 @@ def nav_html(current, source="local", db_path=None):
         cur = ' aria-current="page"' if route == current else ""
         out.append('<li><a href="%s" data-nav="%s"%s>%s</a></li>'
                    % (route, route, cur, html.escape(label)))
+    full = current not in NAV_OWN_FULL
     return (NAV_CSS
-            + '<nav class="navm"><details><summary title="go to another page">'
+            + '<nav class="navm%s"><details>' % (" wf" if full else "") + '<summary title="go to another page">'
               '<span class="navb" aria-hidden="true">☰</span>'
               '<span class="navw">' + html.escape(here or "Menu") + '</span>'
               '<span class="navc" aria-hidden="true">▾</span>'
-              '</summary><ul>' + "".join(out) + '</ul></details></nav>'
-            + NAV_JS)
+              '</summary><ul>' + "".join(out) + '</ul></details>'
+            + (NAV_FULL if full else "") + '</nav>'
+            + NAV_JS + NAV_FULL_JS)
 
 
 def provider_of(cfg):
@@ -8323,6 +8528,62 @@ def classify_via(peer, forwarded, host):
     return "internet"
 
 
+_CHARTS = None
+_CHARTS_LOCK = threading.Lock()
+
+
+def charts():
+    """The local chart store, opened on first use. None if unavailable."""
+    global _CHARTS
+    if chart_tiles is None:
+        return None
+    with _CHARTS_LOCK:
+        if _CHARTS is None:
+            try:
+                _CHARTS = chart_tiles.Charts()
+                _CHARTS.main_db = os.path.join(
+                    os.path.dirname(_CHARTS.path), "watchkeeper.db")
+                _CHARTS.start_refresh()
+            except Exception as exc:                      # noqa: BLE001
+                log.warning("local charts unavailable: %s", exc)
+        return _CHARTS
+
+
+_GUEST_AT = [0.0, None]
+
+
+def guest_chart(store, z, x, y):
+    """(png, tag) a public visitor may have, or None.
+
+    The saved area is a circle round the boat, so its edge would give her
+    away. The box used here is centred on her position rounded to a whole
+    degree -- which the vessels on the same public map already show --
+    and is small enough to lie inside the circle at every zoom offered.
+    Anything not held inside it is a coarser chart enlarged, unlabelled:
+    zoom 17 always is, because its circle is too small to hide in."""
+    now = time.time()
+    if now - _GUEST_AT[0] > 600:
+        _GUEST_AT[0] = now
+        try:
+            c = _map_ro(ais_db_path(store.main_db))
+            r = _own_row(c)
+            c.close()
+            if r and r["lat"] is not None:
+                _GUEST_AT[1] = (round(r["lat"]), round(r["lon"]))
+        except (sqlite3.Error, MapUnavailable):
+            pass
+    at = _GUEST_AT[1]
+    if at is None or not chart_tiles.MINZ <= z <= chart_tiles.MAXZ:
+        return None
+    lat, lon = chart_tiles.latlon(x + 0.5, y + 0.5, z)
+    half = 2.0 if z <= 15 else 0.5
+    if z > 11 and (abs(lat - at[0]) > half or abs(lon - at[1]) > half):
+        return None
+    if z <= 11 and (abs(lat - at[0]) > 4 or abs(lon - at[1]) > 4):
+        return None
+    return store.held(z, x, y, exact=z <= 16)
+
+
 def access_kind(path):
     p = (path or "/").partition("?")[0]
     if p.startswith("/api/"):
@@ -9179,7 +9440,8 @@ def map_payload(db_path, pre=None, since_t=None, since_h=None,
            # against our own origin and needs no host baked in.
            "audioBase": "", "home": "/", "pre": pre,
            "tags": tags, "now": now, "hist": hist,
-           "distress": map_distress(w, cut_iso, own)}
+           "distress": map_distress(w, cut_iso, own),
+           "dscAlarms": map_dsc_alarms(w, cut_iso)}
     if older:
         # Only the slice: the page already has everything else, and its
         # own `built` and watermarks must not move.
@@ -9243,6 +9505,46 @@ def map_distress(w, floor_iso, own=None):
             item["nm"] = round(wk.haversine_nm(own["lat"], own["lon"],
                                                r["lat"], r["lon"]), 1)
         out.append(item)
+    return out
+
+
+def map_dsc_alarms(w, floor_iso):
+    """{started_at: words} for the Ch70 calls the map's message list must
+    not hide: every distress and urgency call, by the same rule as the
+    log's dscAlarm(). With or without a position -- map_distress() can
+    only mark the ones that say where."""
+    out = {}
+    try:
+        rows = w.execute(
+            "SELECT started_at, fmt, category, self_id, nature, lat, lon, raw"
+            " FROM dsc WHERE ok = 1 AND started_at >= ?"
+            " AND lower(category) IN ('distress', 'urgency')",
+            (floor_iso,)).fetchall()
+    except sqlite3.Error:
+        return out
+    for r in rows:
+        tc1 = None
+        try:
+            calls = (json.loads(r["raw"] or "{}").get("calls") or [])
+            if calls:
+                tc1 = ((calls[0].get("message") or {}).get("telecommand_1")
+                       or {}).get("symbol")
+        except (ValueError, AttributeError, TypeError):
+            pass
+        tc1 = None if tc1 is None else str(tc1)
+        if (r["category"] or "").lower() == "urgency":
+            what = "DSC urgency call"
+        elif tc1 == "110":
+            if r["lat"] is None or r["lon"] is None:
+                continue            # a station answering, not a casualty
+            what = "DSC distress position, relayed by an acknowledgement"
+        elif tc1 == "112":
+            what = "DSC distress relay"
+        else:
+            what = "DSC distress alert"
+        out[r["started_at"]] = " \u00b7 ".join(
+            [what] + [str(v) for v in (r["nature"],
+                      "MMSI %s" % r["self_id"] if r["self_id"] else None) if v])
     return out
 
 
@@ -9433,6 +9735,7 @@ MAP_PAGE = r"""<!DOCTYPE html>
  #ctl button{display:block;width:32px;height:32px;margin-bottom:4px;
    font-size:17px;background:#102029dd;color:#D7E3E8;cursor:pointer;
    border:1px solid #22424f;border-radius:6px}
+ #ctl button[hidden]{display:none}
  #ctl button.on{background:#1b3f4edd;border-color:#7FD4E8;color:#7FD4E8}
  /* Follow, paused: the map has been moved by hand, so it has stopped
     tracking the boat. Amber with a badge; a tap re-centres. */
@@ -9584,7 +9887,41 @@ MAP_PAGE = r"""<!DOCTYPE html>
  #ctxch{background:#0d1f28;color:#C7D6DC;
    border:1px solid #22424f;border-radius:4px;padding:2px 5px;
    font-size:11px;font-family:inherit;letter-spacing:0;
-   text-transform:none;max-width:190px}
+   text-transform:none;max-width:190px;cursor:pointer;
+   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ #ctxch::after{content:" \25BE";color:#7FD4E8}
+ /* The channel list. Fixed rather than absolute: the panel under it is
+    a few rows tall on a phone and would cut it off. */
+ #chpop{position:fixed;z-index:55;box-sizing:border-box;width:268px;
+   max-width:calc(100vw - 12px);overflow:auto;overscroll-behavior:contain;
+   background:#0d1f28;border:1px solid #2b5666;border-radius:8px;
+   box-shadow:0 8px 24px #000a;padding:4px 0;font-size:13px;color:#C7D6DC}
+ #chpop[hidden]{display:none}
+ #chpop button{font:inherit;color:inherit;background:none;border:0;
+   cursor:pointer;text-align:left}
+ #chpop .r{display:flex;align-items:stretch}
+ #chpop .r+.r{border-top:1px solid #16303b}
+ #chpop .p{flex:1;min-width:0;display:flex;align-items:center;gap:9px;
+   padding:8px 12px;min-height:38px}
+ #chpop .p .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+   white-space:nowrap}
+ #chpop .p i{flex:none;width:15px;height:15px;border:1.5px solid #55727e;
+   border-radius:3px;font:700 12px/15px sans-serif;text-align:center;
+   color:#0B1418}
+ #chpop .p i.o{border-radius:50%}
+ #chpop .on i{background:#7FD4E8;border-color:#7FD4E8}
+ #chpop .on i::after{content:"\2713"}
+ #chpop .on i.o::after{content:""}
+ #chpop .p:not(.on) .n{color:#8FA6AE}
+ #chpop .ct{color:#6E868F;font-size:11.5px}
+ #chpop .only{padding:0 13px;color:#7FD4E8;font-size:12px;
+   border-left:1px solid #16303b}
+ #chpop .only.on{background:#1b4757}
+ #chpop .hd{display:flex;align-items:center;justify-content:space-between;
+   padding:7px 12px 3px;font-size:11px;letter-spacing:.06em;color:#8FA6AE;
+   border-top:1px solid #2b5666}
+ #chpop .hd button{color:#7FD4E8;font-size:12px;letter-spacing:0;
+   padding:5px 0 5px 14px}
  /* Only shown when channels are mixed, where a line without one is
     unreadable. On a single channel it would be the same word on every
     row. */
@@ -9640,6 +9977,8 @@ MAP_PAGE = r"""<!DOCTYPE html>
  .e.hit{background:#1b3f4e;border-left-color:#FF9A33}
  .e.hit .h{color:#FF9A33}
  .e.empty .t{color:#5d737c;font-style:italic}
+ .e.alarm{border-left-color:#D9342B}
+ .e.alarm .t{color:#FFB4A8;font-weight:600}
  /* A row is clickable only when its WAV is still in the live ring. */
  .e[data-mid]{cursor:pointer}
  .e[data-mid]:hover{background:#17323e}
@@ -9700,9 +10039,8 @@ MAP_PAGE = r"""<!DOCTYPE html>
     Portrait had no layout at all: #log is 392px and will not shrink,
     so on a 390px screen it took everything and the map was rendered
     zero pixels wide. Below 700px the shell stacks instead. Landscape
-    is past the breakpoint and keeps the side-by-side split, where
-    the map still gets about 450px. */
- @media (max-width:700px){
+    has a layout of its own, further down. */
+ @media (max-width:700px) and (orientation:portrait),(max-width:700px) and (min-height:521px){
    /* The 71px above is the vessel strip plus the bar. A bar that can
       wrap makes that constant wrong, so here the shell just takes
       whatever is left instead of being told. */
@@ -9814,10 +10152,91 @@ MAP_PAGE = r"""<!DOCTYPE html>
      height:3px;margin:-2px 0 0 -23px;border-radius:2px;background:#2d5665}
    #grip.on::after{background:#7FD4E8}
    #log{border-top:0}
+   /* At its desktop width the clock pushed "live" off the edge. */
+   #time{gap:8px;padding:0 8px}
+   #tl{min-width:60px}
+   #tlab{min-width:0;overflow:hidden;text-overflow:ellipsis}
+   #tnow,#tplay{flex:none}
+ }
+
+ /* ---- phones held sideways ---------------------------------------
+    About 770 by 250 once the browser has taken its bars, and the
+    desktop layout spent 71 of those 250 on headers and 38 more on the
+    scrubber, clipped half the toggles and laid the speed key across
+    what was left. Told by height, not width: a phone this way up is as
+    wide as a small window but never as tall. */
+ #ctl #side{display:none}
+ @media (orientation:landscape) and (max-height:520px){
+   body{display:flex;flex-direction:column}
+   #warn,#bar{flex:none}
+   /* Only there when a vessel is picked. */
+   #warn{height:20px;line-height:12px;font-size:11px;padding:3px 10px}
+   #warn.none{display:none}
+   #shell{flex:1 1 auto;height:auto;min-height:0}
+
+   #bar{gap:8px;padding:3px 8px;flex-wrap:nowrap}
+   #bar .sp,#bar .brand,#bar>#barsum,#measseg{display:none}
+   #bar>span{min-width:0;display:flex}
+   #bar>span:has(#win){flex:0 1 auto}
+   #bar>span:has(#ves){flex:1 1 0}
+   #bar label{position:absolute;width:1px;height:1px;padding:0;margin:0;
+     overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+   #bar select{width:100%;min-width:0;max-width:none;height:28px;
+     padding:2px 6px}
+   #bar .seg{flex:none}
+   .seg button{padding:5px 10px;white-space:nowrap}
+   .seg button:not(.on){display:none}
+   .seg button.on{background:#16303c;color:#D7E3E8}
+   .seg button.on::after{content:' \21C4';opacity:.5;font-weight:400}
+   .navm ul{max-height:calc(100vh - 72px);overflow-y:auto}
+
+   /* Two columns, or the lower buttons run under the scrubber. */
+   #ctl{left:6px;top:6px;display:grid;grid-auto-flow:column;
+     grid-template-rows:repeat(4,32px);gap:4px}
+   #ctl button{margin:0}
+   #ctl #allv{display:none}
+   #ctl #side{display:block}
+   #time{height:30px;gap:8px;padding:0 8px}
+   #tl{min-width:60px}
+   #tlab{min-width:0;font-size:11px;overflow:hidden;text-overflow:ellipsis}
+   #tnow,#tplay{flex:none;padding:3px 9px}
+
+   #legend{right:6px;bottom:36px}
+   #legend b{cursor:pointer;user-select:none}
+   #legend b::after{content:' \25B4';color:#6E868F}
+   #legend.shut b::after{content:' \25BE'}
+   #legend.shut b{margin-bottom:0}
+   #legend.shut .row,#legend.shut .thin{display:none}
+
+   #tip{left:84px !important;right:6px !important;top:auto !important;
+     bottom:36px !important;max-width:none;font-size:12px;
+     padding:4px 9px;line-height:1.4}
+   #tip.msg{display:none !important}
+   #tip.scrub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+   #scrublab,#meas,#measlab{display:none !important}
+
+   #log{width:clamp(220px,36vw,330px)}
+   #shell.nolog #log{display:none}
+   #log h2{padding:5px 10px;font-size:11px;letter-spacing:.06em}
+   #log h2 span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+   #ctxch{max-width:120px;flex:none}
+   /* The dropdown beside the title already says what is being shown,
+      and Sync Time wants a longer list than this to choose from. */
+   #logsub,#syncbar,#syncbar.on{display:none}
+   .e{padding:4px 10px}
+   .e .h{font-size:10.5px}
+   .e .t{font-size:12.5px;line-height:1.35}
+   .day{padding:2px 10px;font-size:10px}
+   #empty{padding:8px 10px;font-size:12px}
+   #rangebox{padding:10px 14px;max-height:94vh;overflow:auto;
+     box-sizing:border-box}
+   #rangebox h3{margin-bottom:6px}
+   #rangebox label{margin-bottom:6px}
+   #rangenote{min-height:0}
  }
 
 </style></head><body>
-<div id="warn"></div>
+<div id="warn" class="none">&nbsp;</div>
 <div id="bar">
  {{NAV}}
  <div class="seg"><button id="mMsg">Messages</button
@@ -9848,13 +10267,17 @@ MAP_PAGE = r"""<!DOCTYPE html>
    <button id="zall" title="fit">&#9635;</button>
    <button id="here" aria-pressed="false" title="show this device&#39;s own GPS position">&#9678;</button>
    <button id="allv" aria-pressed="false" title="show every AIS target, including those at anchor or alongside (live view only)">&#9875;</button>
-   <button id="fol" aria-pressed="false" title="keep the map centred on the boat" hidden><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="4.2"/><circle cx="9" cy="9" r="1.2" fill="currentColor" stroke="none"/><path d="M9 1v3M9 14v3M1 9h3M14 9h3"/></svg></button></div>
+   <button id="fol" aria-pressed="false" title="keep the map centred on the boat" hidden><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="4.2"/><circle cx="9" cy="9" r="1.2" fill="currentColor" stroke="none"/><path d="M9 1v3M9 14v3M1 9h3M14 9h3"/></svg></button>
+   <button id="side" aria-pressed="true" title="hide the messages"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2" y="3.5" width="14" height="11" rx="1.5"/><path d="M11 3.5v11"/></svg></button>
+   <button id="full" aria-pressed="false" title="full screen" hidden><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path/></svg></button></div>
   <div id="att"></div>
   <div id="legend"></div>
  </div>
  <div id="grip" aria-hidden="true"></div>
  <div id="log"><h2><span>Message Context</span>
-  <select id="ctxch" aria-label="which messages to show"></select></h2>
+  <button id="ctxch" type="button" aria-haspopup="true" aria-expanded="false"
+   title="which messages to show"></button></h2>
+  <div id="chpop" role="group" aria-label="which messages to show" hidden></div>
   <div id="logsub">click a message on the map</div>
   <div id="syncbar"><button id="synct" type="button"></button></div>
   <div id="logbody"><div id="empty">Tagged transmissions appear as
@@ -9960,10 +10383,14 @@ function unproject(x, y, z) {
   return {lat: 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))),
           lon: x / w * 360 - 180};
 }
-// Three sources, and they work very differently.
+// The sources work very differently.
 //
 // NOAA renders every tile on demand (singleFusedMapCache=false), which
-// is why it is slow and occasionally drops one.
+// is why it is slow -- measured at 14 to 23 s a tile when zoomed out --
+// and occasionally drops one. So charts come from this server first
+// (chart_tiles.py): from its disk if it holds the square, fetched from
+// NOAA and kept if not. NOAA direct is the fallback, and what a guest
+// over the funnel falls back to outside the area they may have.
 //
 // USGS ImageryOnly is NAIP: orthoimagery flown over US LAND. It has no
 // water at all, which is why the sea was black and the coastline came
@@ -9991,11 +10418,19 @@ const ESRI_URL = (x, y, z) =>
 const USGS_URL = (x, y, z) =>
   'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly'
   + '/MapServer/tile/' + z + '/' + y + '/' + x;
+const CHART_URL = (x, y, z) => '/chart/' + z + '/' + x + '/' + y + '.png';
+const LOCAL_CHARTS = __CHARTS__;
+const CHART_WAITS = [2, 3, 4, 6, 8, 10, 12, 15];      // seconds
 const LAYERS = {
   nautical: {
     label: 'Nautical',
     att: 'chart: NOAA ENC — not for navigation',
-    urls: [NOAA_URL], retries: 3
+    // Retries are per source. Our own server never holds a request
+    // while NOAA draws: it sends a coarser chart and is asked again.
+    // Only with nothing at all to show, for about a minute, does the
+    // browser go to NOAA itself.
+    urls: LOCAL_CHARTS ? [CHART_URL, NOAA_URL] : [NOAA_URL],
+    retries: LOCAL_CHARTS ? [CHART_WAITS.length, 3] : [3]
   },
   satellite: {
     label: 'Satellite',
@@ -10003,7 +10438,7 @@ const LAYERS = {
        + 'USGS National Map where Esri has no tile',
     // One retry, not three: a cache either has the tile or it does
     // not, so three rounds of waiting only delay the fallback.
-    urls: [ESRI_URL, USGS_URL], retries: 1
+    urls: [ESRI_URL, USGS_URL], retries: [1, 1]
   }
 };
 let base = 'satellite';
@@ -10065,19 +10500,25 @@ function tilesSettled() {
        does cover its ground, so a hole degrades to slightly-coarse
        chart rather than to black. */
 const TILE_CACHE_MAX = 360;     // ~90 MB decoded, worst case
-const TILE_INFLIGHT = 6;
+// A browser opens six connections to one server. Charts from our own
+// server may use four, so the live positions always have a way through.
+const tileInflight = () => LOCAL_CHARTS && base === 'nautical' ? 4 : 6;
 let tileBusy = 0;
 const tileQ = [];
 
 function tilePump() {
-  while (tileBusy < TILE_INFLIGHT && tileQ.length) {
+  while (tileBusy < tileInflight() && tileQ.length) {
     const job = tileQ.shift();
     if (job.img.__gone) { continue; }
     tileBusy += 1;
     job.go();
   }
 }
-function tileDone() {
+// Bumped on a layer switch. A request from before the switch must not
+// give back a place that has already been handed out again.
+let tileGen = 0;
+function tileDone(gen) {
+  if (gen !== tileGen) { return; }
   tileBusy = tileBusy > 0 ? tileBusy - 1 : 0;
   tilePump();
 }
@@ -10093,6 +10534,7 @@ function tileTrim() {
     if (img.isConnected) { continue; }
     img.onload = img.onerror = null;
     img.__gone = true;             // so a queued job for it is dropped
+    if (img.__obj) { URL.revokeObjectURL(img.__obj); }
     cache.delete(k);
   }
 }
@@ -10152,17 +10594,66 @@ function drawTiles(v) {
         // falls through to it rather than hatching the square.
         const srcs = LAYERS[base].urls, lim = LAYERS[base].retries;
         let si = 0, tries = 0;
+        const gen = tileGen;
+        const tz = z;                // z moves on; this square does not
+        /* Our own server answers at once, with the square or with a
+           coarser chart enlarged to stand in for it, and says which.
+           An <img> cannot see that, hence fetch. */
+        const again = () => {
+          if (img.__gone) { return; }
+          // Do not ask again for a square that has been panned past.
+          if (img.isConnected) { load(); } else { setTimeout(again, 2000); }
+        };
+        const ours = url => fetch(url).then(async r => {
+          if (!r.ok) { throw new Error(r.status); }
+          const low = r.headers.get('X-Chart-Low');
+          const blob = await r.blob();
+          if (img.__gone) { return; }        // the layer was switched
+          const obj = URL.createObjectURL(blob);
+          await new Promise((res, rej) => {
+            const im = new Image();          // decoded before it is shown
+            im.onload = res; im.onerror = rej; im.src = obj;
+          });
+          const old = img.__obj;
+          img.onload = img.onerror = null;
+          img.src = obj; img.__obj = obj; img.__wait = false;
+          if (old) { URL.revokeObjectURL(old); }
+          img.classList.remove('fail');
+          tileDone(gen); tilesSettled();
+          if (low && tries < 40) {
+            tries += 1;
+            setTimeout(again, 1000 * CHART_WAITS[
+              Math.min(tries, CHART_WAITS.length) - 1]);
+          }
+        }).catch(err => {
+          tileDone(gen);
+          if (img.__gone) { return; }
+          // "Not here" is an answer: no point asking again.
+          tries = err && err.message === '404' ? lim[si] + 1 : tries + 1;
+          if (tries <= lim[si]) {
+            setTimeout(again, CHART_WAITS[tries - 1] * 1000); return;
+          }
+          if (img.__obj) { return; }         // keep the coarser chart
+          img.__wait = false; img.onload = loaded; img.onerror = failed;
+          si += 1; tries = 0; load();
+        });
         const load = () => {
-          const u = srcs[si](wx, y, z);
+          if (srcs[si] === CHART_URL) {
+            const u = CHART_URL(wx, y, tz);
+            tileQ.push({img: img, go: () => { ours(u); }});
+            tilePump();
+            return;
+          }
+          const u = srcs[si](wx, y, tz);
           const url = tries === 0 ? u
             : u + (u.indexOf('?') < 0 ? '?' : '&') + '_r=' + tries;
           tileQ.push({img: img, go: () => { img.src = url; }});
           tilePump();
         };
-        img.onerror = () => {
-          tileDone();
+        const failed = () => {
+          tileDone(gen);
           tries += 1;
-          if (tries > lim) {
+          if (tries > lim[si]) {
             if (si + 1 < srcs.length) { si += 1; tries = 0; load(); return; }
             img.classList.add('fail');
             // Nothing to draw here: ask the next render for a coarser
@@ -10172,8 +10663,10 @@ function drawTiles(v) {
           }
           setTimeout(load, 500 * tries);
         };
-        img.onload = () => { img.classList.remove('fail');
-          tileDone(); tilesSettled(); };
+        const loaded = () => { img.classList.remove('fail');
+          tileDone(gen); tilesSettled(); };
+        img.onerror = failed; img.onload = loaded;
+        img.__wait = srcs[0] === CHART_URL;
         load();
         cache.set(k, img); tilesEl.appendChild(img);
       }
@@ -10194,7 +10687,7 @@ function drawTiles(v) {
   let pending = 0;
   for (const k of want) {
     const img = cache.get(k);
-    if (img && !img.complete) { pending += 1; }
+    if (img && (img.__wait || !img.complete)) { pending += 1; }
   }
   const stand = new Set();
   for (const [x, y] of holes) {
@@ -11261,15 +11754,21 @@ function wantTrack(fit, force) {
 // The key is collapsible on a phone only, and starts collapsed: it
 // is reference, and on a 390px map it covered the track it describes.
 // The desktop gets no handler and no caret, so it behaves as before.
-const phoneWide = () => matchMedia('(max-width: 700px)').matches;
+/* Two phone layouts. STACK_Q is upright, map over messages; SHORT_Q is
+   sideways, map beside them. Both match the stylesheet. phoneWide() is
+   either: a small touch screen, with no room for floating labels. */
+const STACK_Q = '(max-width:700px) and (orientation:portrait),(max-width:700px) and (min-height:521px)';
+const SHORT_Q = '(orientation:landscape) and (max-height:520px)';
+const stacked = () => matchMedia(STACK_Q).matches;
+const phoneWide = () => stacked() || matchMedia(SHORT_Q).matches;
 let legendOpen = !phoneWide();
-// Rotating into landscape crosses the breakpoint, where there is room
-// for it, so the key opens rather than staying shut from portrait.
 try {
-  matchMedia('(max-width: 700px)').addEventListener('change', () => {
-    legendOpen = !phoneWide();
-    trackLegend();
-  });
+  for (const q of [STACK_Q, SHORT_Q]) {
+    matchMedia(q).addEventListener('change', () => {
+      legendOpen = !phoneWide();
+      trackLegend();
+    });
+  }
 } catch (e) { /* older WebKit: the key simply keeps its state */ }
 
 function trackLegend() {
@@ -11716,7 +12215,7 @@ let syncTs = null;
    measuring rows for a control nobody can see -- it runs on every
    animation frame of a flick through the log. Live rather than read
    once, so rotating a tablet is picked up without a reload. */
-const syncWanted = () => !window.matchMedia('(max-width:700px)').matches;
+const syncWanted = () => !phoneWide();
 
 /* Put the purple on the row the button is aimed at, and take it off
    whatever had it. Compared first so a scroll that does not change the
@@ -11938,6 +12437,7 @@ function showVessel() {
   const el = document.getElementById('warn');
   // A space, not nothing: an empty strip collapses to its padding and
   // the whole map shifts up by the missing line.
+  el.classList.toggle('none', vessel === null);
   if (vessel === null) { el.innerHTML = '&nbsp;'; return; }
   const n = DATA.now[vessel] || {};
   const id = (track && track.mmsi === vessel) ? track
@@ -11994,10 +12494,35 @@ let ctxCh = null;
 const ctxSel = document.getElementById('ctxch');
 
 const CTX_ALL = '*', CTX_VESSEL = '@', CTX_NONE = '-';
-const ctxAllRows = () => {
+/* Ch70 is digital signalling, not speech. There is nothing in it to
+   read, and a burst of a dozen "(skipped)" lines pushed the talking off
+   a small screen, so it starts unticked in the channel list. A distress
+   or urgency call is never left out, ticked or not, and says what it
+   is. */
+const isDsc = ch => /\bDSC\b/i.test(ch) || /^Ch\s*70\b/i.test(ch);
+const dscAlarmText = (r, ch) =>
+  isDsc(ch) ? ((DATA.dscAlarms || {})[r.iso] || null) : null;
+/* Which channels the mixed list leaves out. Voice channels are named in
+   prefs.choff when switched off, so one never heard before starts on;
+   DSC is the other way round and starts off. Remembered per browser,
+   and separate from the log page's own list. */
+const chOn = ch => isDsc(ch) ? !!prefs.dsc
+  : (prefs.choff || []).indexOf(ch) < 0;
+function setCh(ch, on) {
+  if (isDsc(ch)) { prefs.dsc = on ? 1 : 0; return; }
+  const off = (prefs.choff || []).filter(c => c !== ch);
+  if (!on) { off.push(ch); }
+  prefs.choff = off;
+}
+// `ticked` narrows to the channel list. "Tagged vessel only" does not
+// use it: that asks for everything said to or by her, wherever it was.
+const ctxAllRows = ticked => {
   const out = [];
   Object.keys(DATA.hist).forEach(ch => {
-    (DATA.hist[ch] || []).forEach(r => out.push({r: r, ch: ch}));
+    const quiet = isDsc(ch) || ticked ? !chOn(ch) : false;
+    (DATA.hist[ch] || []).forEach(r => {
+      if (!quiet || dscAlarmText(r, ch)) { out.push({r: r, ch: ch}); }
+    });
   });
   out.sort((x, y) => x.r.ts - y.r.ts);
   // A relative window does not filter this list -- the panel is a
@@ -12012,7 +12537,7 @@ const ctxAllRows = () => {
 function ctxRows() {
   // null means nothing has been clicked, which the scrubber's
   // time-anchored view reaches with no channel chosen: show them all.
-  if (ctxCh === CTX_ALL || ctxCh === null) { return ctxAllRows(); }
+  if (ctxCh === CTX_ALL || ctxCh === null) { return ctxAllRows(true); }
   if (ctxCh === CTX_NONE) { return []; }
   if (ctxCh === CTX_VESSEL) {
     // Tagged to the selected vessel. The tag carries the time and the
@@ -12033,7 +12558,18 @@ function ctxWhat() {
   if (ctxCh === CTX_VESSEL) {
     return 'tagged to ' + (vesselName(vessel) || 'the selected vessel');
   }
-  return (ctxCh === CTX_ALL || ctxCh === null) ? 'all channels' : ctxCh;
+  return (ctxCh === CTX_ALL || ctxCh === null)
+    ? chListWords().toLowerCase() : ctxCh;
+}
+// The ticked list, in words short enough for the button.
+function chListWords() {
+  const chs = Object.keys(DATA.hist);
+  const on = chs.filter(chOn);
+  if (on.length === chs.length) { return 'All channels'; }
+  if (!on.length) { return 'No channels'; }
+  if (on.length === chs.filter(c => !isDsc(c)).length
+      && !on.some(isDsc)) { return 'All voice'; }
+  return on.length === 1 ? on[0] : on.length + ' of ' + chs.length + ' channels';
 }
 const ctxMixed = () => ctxCh === CTX_ALL || ctxCh === null
   || ctxCh === CTX_VESSEL;
@@ -12054,7 +12590,15 @@ function ctxEmptyNote() {
       + 'Her track, where there is one, is drawn from AIS alone &mdash; '
       + 'choose a channel above to see the traffic around her.';
   }
-  return 'No traffic is held for that channel in this window.';
+  if ((ctxCh === CTX_ALL || ctxCh === null)
+      && !Object.keys(DATA.hist).some(chOn)) {
+    return 'Every channel is switched off. Tick one in the channel list '
+      + 'above.';
+  }
+  return 'No traffic is held for '
+    + (ctxCh === CTX_ALL || ctxCh === null ? 'those channels'
+                                           : 'that channel')
+    + ' in this window.';
 }
 function showEmptyCtx(sub) {
   ctxSlice = {a: 0, b: 0};
@@ -12067,28 +12611,75 @@ function showEmptyCtx(sub) {
    clicked: it now chooses what the panel is for, and a control that
    governs the panel cannot appear only when the panel is already
    filled. */
+const chPop = document.getElementById('chpop');
+const ctxList = () => ctxCh === CTX_ALL || ctxCh === null;
 function fillChannels() {
-  const chs = Object.keys(DATA.hist).sort();
-  const keep = ctxCh;
-  ctxSel.innerHTML = '';
-  const add = (v, label) => {
-    const o = document.createElement('option');
-    o.value = v; o.textContent = label; ctxSel.appendChild(o);
-  };
-  add(CTX_ALL, 'All channels');
-  chs.forEach(ch => add(ch, ch));
-  add(CTX_VESSEL, 'Tagged vessel only');
-  add(CTX_NONE, 'No messages');
-  ctxSel.value = (keep === null) ? CTX_ALL : keep;
-  // A channel can leave the window between polls. Rather than falling
-  // silently back to All, which would look like the choice was
-  // ignored, the panel keeps the name and reports it as empty.
-  if (ctxSel.value !== (keep === null ? CTX_ALL : keep)) {
-    add(keep, keep + ' (none in window)');
-    ctxSel.value = keep;
+  ctxSel.textContent = ctxList() ? chListWords()
+    : ctxCh === CTX_VESSEL ? 'Tagged vessel'
+    : ctxCh === CTX_NONE ? 'No messages' : ctxCh;
+  if (chPop.hidden) { return; }
+  const chs = Object.keys(DATA.hist);
+  // A channel can leave the window between polls. The one being shown
+  // stays listed, or the choice would look as if it had been ignored.
+  if (!ctxList() && ctxCh !== CTX_VESSEL && ctxCh !== CTX_NONE
+      && chs.indexOf(ctxCh) < 0) { chs.push(ctxCh); }
+  chs.sort();
+  const lo = winCustom ? winCustom.lo : winLo();
+  const hi = winCustom ? winCustom.hi : winHi();
+  const mode = (v, label, on) => '<div class="r"><button type="button"'
+    + ' class="p' + (on ? ' on' : '') + '" aria-pressed="' + on
+    + '" data-mode="' + v + '"><i class="o"></i><span class="n">'
+    + label + '</span></button></div>';
+  const html = mode(CTX_ALL, 'Ticked channels', ctxList())
+    + mode(CTX_VESSEL, 'Tagged vessel only', ctxCh === CTX_VESSEL)
+    + mode(CTX_NONE, 'No messages', ctxCh === CTX_NONE)
+    + '<div class="hd"><span>CHANNELS</span><span>'
+    + '<button type="button" data-all="1">All voice</button>'
+    + '<button type="button" data-all="0">None</button></span></div>'
+    + chs.map(ch => {
+      const n = (DATA.hist[ch] || [])
+        .filter(r => r.ts >= lo && r.ts <= hi).length;
+      return '<div class="r"><button type="button" class="p'
+        + (chOn(ch) ? ' on' : '') + '" aria-pressed="' + chOn(ch)
+        + '" data-ch="' + esc(ch) + '"><i></i><span class="n">' + esc(ch)
+        + '</span><span class="ct">' + n + '</span></button>'
+        + '<button type="button" class="only' + (ctxCh === ch ? ' on' : '')
+        + '" data-only="' + esc(ch) + '" aria-label="show only ' + esc(ch)
+        + '">only</button></div>';
+    }).join('');
+  // Rewritten only when something changed: this runs on every poll, and
+  // replacing a button between press and release loses the press.
+  if (chPop._html !== html) {
+    const top = chPop.scrollTop;
+    chPop._html = html; chPop.innerHTML = html; chPop.scrollTop = top;
   }
-  ctxSel.style.display = 'block';
 }
+
+function placeChPop() {
+  const r = ctxSel.getBoundingClientRect();
+  const H = window.innerHeight, W = window.innerWidth;
+  const below = H - r.bottom - 10, above = r.top - 10;
+  const up = below < 300 && above > below;
+  chPop.style.maxHeight = Math.max(120, up ? above : below) + 'px';
+  chPop.style.top = up ? 'auto' : (r.bottom + 4) + 'px';
+  chPop.style.bottom = up ? (H - r.top + 4) + 'px' : 'auto';
+  chPop.style.right = Math.max(6, W - r.right) + 'px';
+}
+function openChPop(on) {
+  if (chPop.hidden === !on) { return; }
+  chPop.hidden = !on;
+  ctxSel.setAttribute('aria-expanded', on ? 'true' : 'false');
+  if (on) { fillChannels(); placeChPop(); chPop.scrollTop = 0; }
+}
+ctxSel.addEventListener('click', () => openChPop(chPop.hidden));
+document.addEventListener('pointerdown', e => {
+  if (!chPop.hidden && !chPop.contains(e.target)
+      && !ctxSel.contains(e.target)) { openChPop(false); }
+}, true);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !chPop.hidden) { openChPop(false); ctxSel.focus(); }
+});
+window.addEventListener('resize', () => openChPop(false));
 
 /* Repaint the panel from whatever is current: a clicked message if
    there is one, else the clock, else the invitation. Every path that
@@ -12103,12 +12694,29 @@ function refreshCtx() {
   } else { showLiveTail(); }
 }
 
-ctxSel.addEventListener('change', () => {
-  ctxCh = ctxSel.value;
+chPop.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) { return; }
+  const d = b.dataset;
+  // The ticks stay open for the next one; a choice of one thing closes.
+  let shut = false;
+  if (d.mode) { ctxCh = d.mode; shut = true; }
+  else if (d.only != null) { ctxCh = d.only; shut = true; }
+  else {
+    if (d.all != null) {
+      Object.keys(DATA.hist).forEach(
+        ch => setCh(ch, d.all === '1' && !isDsc(ch)));
+      if (d.all === '1') { prefs.choff = []; }
+    } else { setCh(d.ch, !chOn(d.ch)); }
+    savePrefs();
+    ctxCh = CTX_ALL;
+  }
   // A message clicked on another channel is not what this panel is
   // about any more, and leaving it anchored there froze the view: the
   // clock moved and the lines did not.
-  if (sel && ctxCh !== CTX_ALL && ctxCh !== sel.ch) { sel = null; }
+  if (sel && (ctxList() ? !chOn(sel.ch) : ctxCh !== sel.ch)) { sel = null; }
+  fillChannels();
+  if (shut) { openChPop(false); }
   refreshCtx();
 });
 
@@ -12190,11 +12798,12 @@ function renderCtx(rows, i, mixed, t, back) {
     const sep = d === lastDay ? ''
       : '<div class="day">' + esc(d) + '</div>';
     lastDay = d;
-    const txt = r.txt ? esc(r.txt)
+    const alarm = dscAlarmText(r, e.ch);
+    const txt = alarm ? esc(alarm) : r.txt ? esc(r.txt)
       : '(' + esc(r.st === 'empty' ? 'no speech' : (r.st || 'no text')) + ')';
     return sep + '<div class="e' + (hit ? ' hit' : '')
       + (anchor && !hit ? ' at' : '')
-      + (r.txt ? '' : ' empty') + '"' + (anchor ? ' id="hit"' : '')
+      + (alarm ? ' alarm' : r.txt ? '' : ' empty') + '"' + (anchor ? ' id="hit"' : '')
       + (r.mid == null ? '' : ' data-mid="' + r.mid + '"')
       + ' data-ts="' + r.ts + '">'
       + '<div class="h">' + clock(r.ts)
@@ -12620,7 +13229,7 @@ const mMsg = document.getElementById('mMsg'), mVes = document.getElementById('mV
    desktop luxury, and the width they cost was deciding how many rows
    the bar wrapped onto. On a wide screen both stay visible and
    clicking the active one still does nothing. */
-const oneUp = () => matchMedia('(max-width: 700px)').matches;
+const oneUp = () => phoneWide();
 function setMode(m) {
   if (m === mode) { return; }
   mode = m;
@@ -12898,7 +13507,20 @@ function setBase(which) {
   // Every cached tile belongs to the old layer, so drop them all: the
   // cache key carries the layer, but leaving the nodes behind would
   // show the previous basemap underneath until each was replaced.
-  cache.forEach(img => img.remove());
+  //
+  // Their requests go too. Six squares load at a time, and six chart
+  // requests that NOAA was sitting on kept all six places after the
+  // switch, so the layer you had gone back to never got a turn.
+  tileGen += 1;
+  tileBusy = 0;
+  tileQ.length = 0;
+  cache.forEach(img => {
+    img.__gone = true;
+    img.onload = img.onerror = null;
+    if (!img.__obj && !img.complete) { img.src = ''; }
+    if (img.__obj) { URL.revokeObjectURL(img.__obj); }
+    img.remove();
+  });
   cache.clear();
   document.getElementById('att').textContent = LAYERS[which].att;
   render();
@@ -13509,6 +14131,15 @@ function mergeDelta(d) {
     }
   }
 
+  // Both are sent whole every time. They used to be ignored here, so a
+  // distress call heard while the page was open was not marked until
+  // somebody reloaded it.
+  for (const k of ['distress', 'dscAlarms']) {
+    if (d[k] && JSON.stringify(d[k]) !== JSON.stringify(DATA[k])) {
+      DATA[k] = d[k]; touched = true;
+    }
+  }
+
   if (d.favs) {
     const next = new Set(d.favs);
     // Only a repaint if the set actually changed, or every poll would
@@ -13629,15 +14260,45 @@ gripEl.addEventListener('pointercancel', endGrip);
 // side-by-side layout it would set the panel's WIDTH, so it is
 // dropped at the breakpoint and restored on the way back.
 function applySplit() {
-  if (!phoneWide()) { logEl.style.flex = ''; }
+  if (!stacked()) { logEl.style.flex = ''; }
   else if (prefs.log) { setSplit(prefs.log); }
 }
 try {
-  matchMedia('(max-width: 700px)').addEventListener('change', () => {
-    applySplit(); barSummary(); render();
-  });
+  for (const q of [STACK_Q, SHORT_Q]) {
+    matchMedia(q).addEventListener('change', () => {
+      applySplit(); barSummary(); render();
+    });
+  }
 } catch (e) { /* older WebKit keeps whatever it loaded with */ }
 applySplit();
+
+/* ---- sideways: put the messages away -------------------------------- */
+const sideBtn = document.getElementById('side');
+function setSide(show) {
+  document.getElementById('shell').classList.toggle('nolog', !show);
+  sideBtn.classList.toggle('on', show);
+  sideBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  sideBtn.title = show ? 'hide the messages' : 'show the messages';
+  prefs.side = show ? 1 : 0;
+  savePrefs();
+  render();                 // the map just changed width
+}
+sideBtn.onclick = () =>
+  setSide(document.getElementById('shell').classList.contains('nolog'));
+setSide(prefs.side !== 0);
+
+/* ---- full screen -----------------------------------------------------
+   The whole page rather than #map, so the menu, the messages and the
+   range dialog all still work in it. pageFull, beside the menu's script,
+   does the work and carries it to the next page. iPhones do not offer
+   full screen to web pages at all, and there the button stays hidden. */
+const fullBtn = document.getElementById('full');
+if (window.pageFull) {
+  pageFull.bind(fullBtn, on => {
+    fullBtn.classList.toggle('on', on);
+    render();
+  });
+}
 
 clearScrub();
 // The menu's own Log entry, not a separate link any more. An exported
@@ -14553,6 +15214,8 @@ def map_html(db_path, pre=None, own=True, nav=""):
     name = wk.STATION_NAME or "Radio Log"
     return (MAP_PAGE
             .replace("{{NAV}}", nav)
+            .replace("__CHARTS__",
+                     "true" if charts() else "false")
             .replace("__DATA__", _js_json(
                 (lambda d: d if own else strip_own(d))(
                     map_payload(db_path, pre,
@@ -15192,7 +15855,7 @@ USAGE = r"""<!DOCTYPE html>
  .via.internet{border-color:#d8453f;color:#d8453f}
  .via.tailnet{border-color:var(--accent);color:var(--accent)}
  .ua{color:var(--muted);font-size:11.5px;word-break:break-word}
- .bar{display:flex;gap:8px;align-items:center;margin:14px 0}
+ .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0}
  select{font:inherit;background:var(--panel2);color:var(--text);
    border:1px solid var(--line);border-radius:6px;padding:5px 9px}
  input.nm{font:inherit;font-size:13px;width:11em;background:transparent;
@@ -15530,6 +16193,51 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return self.request_source()[2] in self.WRITE_ROUTES
 
+    def _chart(self, path):
+        """One chart square, /chart/z/x/y.png, from disk or via NOAA.
+
+        A guest over the funnel gets saved squares only, and only inside
+        a box snapped to whole degrees (guest_chart), so neither a hit
+        nor a miss says where this boat is, and nobody outside can make
+        this machine fetch from NOAA. Beyond it their page asks NOAA."""
+        m = re.fullmatch(r"/chart/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png", path)
+        store = charts() if m else None
+        if store is None:
+            self._send(404, b"no such chart", "text/plain")
+            return
+        try:
+            zxy = [int(g) for g in m.groups()]
+            if self.own_allowed():
+                png, tag, low = store.get(*zxy)
+            else:
+                got = guest_chart(store, *zxy)
+                if got is None:
+                    self._send(404, b"no such chart", "text/plain")
+                    return
+                (png, tag), low = got, False
+        except chart_tiles.ChartPending:
+            self._send(503, b"being fetched", "text/plain",
+                       {"Retry-After": "3"})
+            return
+        except (chart_tiles.ChartError, sqlite3.Error, OSError) as exc:
+            log.info("chart %s: %s", path, exc)
+            self._send(502, b"chart not available", "text/plain")
+            return
+        finally:
+            store.close()
+        if low:
+            # A coarser chart enlarged, while the real one is fetched.
+            self._send(200, png, "image/png", {"X-Chart-Low": "1"})
+            return
+        tag = '"%s"' % tag
+        # A day, then a cheap check: long enough that going back to a view
+        # costs nothing, short enough that a refreshed chart shows.
+        extra = {"Cache-Control": "private, max-age=86400", "ETag": tag}
+        if self.headers.get("If-None-Match") == tag:
+            self._send(304, b"", "image/png", extra)
+        else:
+            self._send(200, png, "image/png", extra)
+
     def _note_access(self, code, nbytes):
         """Record the request. Never allowed to affect the response."""
         try:
@@ -15537,6 +16245,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             client, peer, via, host = self.request_source()
             path = self.path or "/"
+            if path.startswith("/chart/"):
+                return          # thirty a screenful: they would be the log
             access_log().record(
                 client=client, peer=peer,
                 via=via, host=host,
@@ -15616,7 +16326,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         # After compression, so HEAD still describes what a GET would return.
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        extra.setdefault("Cache-Control", "no-store")
         for k, v in extra.items():
             self.send_header(k, v)
         self.end_headers()
@@ -15876,6 +16586,10 @@ class Handler(BaseHTTPRequestHandler):
             # Browsers request it anyway for any other path, and a 404 in the
             # console is noise that looks like a fault. Answer it.
             self._send(200, FAVICON, "image/svg+xml")
+            return
+
+        if path.startswith("/chart/"):
+            self._chart(path)
             return
 
         if path == "/api/position":

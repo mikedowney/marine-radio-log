@@ -1575,6 +1575,20 @@ not correct a <em>wrong</em> frequency: one of the eight clips in
 157.1 was meant, and the log carries 157.8, because what was said is what is
 recorded.</p>
 
+<h3 id="namerepair">3.8.1 Vessel names, repaired against the registry</h3>
+
+<p>The decoder has no prior for ship names. <code>correct_vessel_names()</code>
+compares spoken names with <code>ais_vessel</code>, every name this receiver
+has ever heard, in two situations only, because a fuzzy match without an anchor
+would invent ships: the words straight after a vessel type (<em>motor tanker
+&hellip;</em>), and an opening hail that says the name three times. The hail is
+repaired only if one repetition is already exact, or two independently land on
+the same name. The runner-up must be well behind, and names made only of
+ordinary words are never matched. The names are re-read every ten minutes.</p>
+
+<p>Each repair is flagged in <code>reject_reason</code> as <em>vessel name
+matched to AIS registry</em>, with what was heard and what was logged.</p>
+
 <h3>3.9 faster-whisper: why there is no decoder prompt</h3>
 
 <p>Whisper accepts an <code>initial_prompt</code> that conditions it on
@@ -2287,6 +2301,11 @@ cap.</p>
   <tr><th>File</th><th>Purpose</th></tr>
   <tr><td><code>watchkeeper.py</code></td><td>The receiver. DSP, squelch, recording, transcription, storage.</td></tr>
   <tr><td><code>webui.py</code></td><td>The web interface. Reads the database, serves port 8080.</td></tr>
+  <tr><td><code>chart_tiles.py</code></td>
+      <td>The local store of NOAA chart squares, imported by
+          <code>webui.py</code>, and the <code>seed</code> and
+          <code>status</code> commands. See
+          <a href="#chartstore">the chart store</a>.</td></tr>
   <tr><td><code>ais_ingest.py</code></td>
       <td>AIS reception. NMEA 0183 in over the network; the live target
           picture, the permanent identities and the track store out. Its own
@@ -2373,6 +2392,9 @@ alongside the programs so they travel with the rest of the software.</p>
           <code>ais_vessel</code> is the permanent registry of MMSI, name and
           ship type, written only when a report carries one and never pruned.
           See <a href="#aispage">AIS targets</a>.</td></tr>
+  <tr><td><code>~/watchkeeper/charts.db</code></td>
+      <td>SQLite. Saved chart squares; identical pictures are stored once.
+          Safe to delete: it refills as the map is used.</td></tr>
   <tr><td><code>~/watchkeeper/audio/ais_track.db</code></td>
       <td>SQLite. Every AIS position report as it arrives &mdash; MMSI, time,
           position, speed and course, as scaled integers in a
@@ -3352,8 +3374,8 @@ decode, which it did until it was caught.</p>
   as a per-tile fallback. Esri imagery is free to use with attribution but is
   not public domain, unlike the USGS and NOAA layers.</p>
   <p><em>Nautical</em> is NOAA ENC through the Maritime Chart Service, which
-  renders every tile on demand rather than serving a cache, so it is slower
-  and drops one under load. A failed tile is retried three times with a
+  renders every tile on demand rather than serving a cache, so it is very slow;
+  squares therefore come through <a href="#chartstore">the chart store</a>. A failed tile is retried three times with a
   growing delay and a changing query parameter, since the browser will
   otherwise hand back the cached failure; one that fails every retry is
   hatched, so <em>missing</em> is distinguishable from <em>empty water</em>.
@@ -3500,6 +3522,55 @@ that changed.</p>
   is a record of where a vessel said she was, which is not the same as where
   she was.</p>
 </div>
+
+<h3 id="chartstore">The chart store &mdash; /chart/z/x/y.png</h3>
+
+<p>One 256-pixel square took NOAA 14&ndash;23&nbsp;s at zoom 10&ndash;13 when
+measured. The cost is per request far more than per pixel, so
+<code>chart_tiles.py</code> asks for blocks (8&times;8 squares when seeding,
+4&times;4 on demand) and cuts them up. Three workers fetch, newest request
+first.</p>
+
+<ul>
+  <li>A square not yet held is answered with an enlargement of the nearest
+      coarser one, marked <code>X-Chart-Low: 1</code> so the page asks
+      again.</li>
+  <li>Squares over 30&nbsp;days old are refetched in the background. Nothing
+      is kept once the disk is below 5&nbsp;GB free.</li>
+  <li><code>seed --miles N</code> covers the full radius at zoom 8&ndash;15,
+      0.4&nbsp;of it at 16 and a sixth at 17.</li>
+  <li>The page uses at most four connections for charts. Browsers allow six
+      per server, and waiting squares once held them all, which stopped live
+      updates.</li>
+  <li>Changing layer cancels every request still waiting. Stuck chart requests
+      used to hold every slot, so satellite stayed blank after switching
+      back.</li>
+</ul>
+
+<p>A guest is served held squares only, never causing a fetch, and only from a
+box centred on the boat&rsquo;s position rounded to a whole degree. Anything
+outside is a 404 and the page asks NOAA itself. Zoom 17 is always an
+enlargement for a guest, because its seeded ring would otherwise outline where
+the boat is.</p>
+
+<h3 id="mapdsc">DSC in the map&rsquo;s message list</h3>
+
+<p>DSC channels start unticked in the channel list. <code>dscAlarms</code> in
+the map payload names every distress and urgency call by the same rule as the
+log&rsquo;s <code>dscAlarm()</code>, and those rows are shown in the ticked
+list regardless. Both it and <code>distress</code> are sent whole with every
+delta; the page used to ignore <code>distress</code> there, so a call heard
+with the map open was not marked until a reload.</p>
+
+<h3 id="carryfull">Full screen from page to page</h3>
+
+<p>A browser leaves full screen when its document is replaced, and will not
+re-enter without a tap. So while it is on, a link to another of our pages turns
+the current document into an empty shell, with its timers, polling and audio
+stopped, and opens the page in a frame that fills it. The address, title, Back
+and reload are kept in step. Out of full screen, links are ordinary links. The
+code is <code>NAV_FULL_JS</code>, and a new page has to be added to its
+<code>PAGES</code> list.</p>
 
 <h3 id="dscline">DSC on the log page</h3>
 <p>Channel 70 is 156.525&nbsp;MHz, inside the span the dongle already covers,

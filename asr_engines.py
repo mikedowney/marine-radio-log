@@ -58,6 +58,7 @@ whole pipeline over recorded clips:
 """
 
 import argparse
+import difflib
 import ctypes
 import gc
 import json
@@ -388,6 +389,333 @@ def correct_vocabulary(text):
 
     text = _MARINER_SLOT.sub(mariner, text)
     text = _HALING.sub(haling, text)
+    return text, fixes
+
+
+# ---------------------------------------------------------------------------
+# Vessel names, repaired against the AIS registry.
+#
+# The decoder has no prior for ship names, and a name is the one word in a
+# hail that cannot be guessed from context: "Cielo di New York" came out as
+# Serial, Sero, Shellow and Cello on four passes over one recording, and the
+# vessel hailed as "Pan Spirit" as Panny Spirit and Spanish Spirit. ais_vessel
+# is the permanent registry of every name this receiver has ever heard, so
+# the right answer is very often sitting in the database already.
+#
+# Two situations only, because both give an anchor that ordinary speech
+# does not, and a fuzzy match without an anchor would invent ship names:
+#
+#   1. the words straight after a vessel type -- "Motor Tanker <name>",
+#      "tug <name>" -- compared with the registry as a whole span;
+#   2. the opening hail, said three times: "<name>, <name>, <name>, ...".
+#      A name is repaired only when the message itself agrees with the
+#      registry: one repetition already exact, or two repetitions that
+#      independently land on the same name.
+#
+# Every repair is an inference. Each is returned as (original, replacement)
+# so the caller can flag it with what was actually heard.
+# A repair needs a clear winner: the runner-up name must be well behind.
+# ---------------------------------------------------------------------------
+_NAME_DROP = re.compile(r"^(?:m\s?[vt]|s\s?s|f\s?v|mv|mt|ss|fv)\s+")
+_SMALL_NAME_WORDS = {"di", "de", "of", "the", "and", "la", "del", "da", "du",
+                     "le", "el", "von", "van"}
+# Ordinary words. A registry name made only of these is never matched, and
+# a spoken span made only of these is never a name.
+_COMMON_WORDS = {
+    "all", "stations", "station", "this", "is", "the", "and", "you", "your",
+    "on", "at", "in", "to", "of", "for", "with", "from", "good", "morning",
+    "afternoon", "evening", "traffic", "channel", "sir", "captain", "roger",
+    "copy", "over", "out", "vessel", "ship", "boat", "motor", "tanker",
+    "tug", "barge", "pilot", "port", "starboard", "bow", "stern", "quarter",
+    "inbound", "outbound", "bound", "calling", "standing", "by", "pan",
+    "mayday", "securite", "coast", "guard", "sector", "los", "angeles",
+    "long", "beach", "new", "york", "san", "diego", "radio", "check",
+}
+_ANCHOR = re.compile(
+    r"\b(?:motor[\s-]+tanker|motor[\s-]+vessel|tanker|tug|m\s?/\s?v|"
+    r"bulk\s+carrier|container\s+(?:ship|vessel)|cargo\s+(?:ship|vessel)|"
+    r"sailing\s+vessel|fishing\s+vessel|towboat)\b[\s,.-]*", re.I)
+_SPAN_STOP = {"on", "your", "you", "at", "is", "this", "bound", "inbound",
+              "outbound", "from", "heading", "with", "has", "have",
+              "calling", "request", "requests", "are", "will", "we", "i'm",
+              "i", "going", "coming", "off", "over", "out"}
+_WORD = re.compile(r"[A-Za-z0-9']+")
+
+
+def name_key(name):
+    """Lower case, letters and digits only, spaces between words."""
+    k = " ".join(re.findall(r"[a-z0-9]+", (name or "").lower()))
+    return _NAME_DROP.sub("", k)
+
+
+def _display(name):
+    words = (name or "").strip().title().split()
+    return " ".join(w.lower() if i and w.lower() in _SMALL_NAME_WORDS else w
+                    for i, w in enumerate(words))
+
+
+class VesselNames:
+    """The names in ais_vessel, read-only, refreshed every ten minutes.
+
+    Names this short or this ordinary are left out: matching them would
+    repair speech into a ship."""
+
+    MAX = 30000
+
+    def __init__(self, ais_db_path, refresh_s=600.0):
+        self.path = ais_db_path
+        self.refresh_s = refresh_s
+        self._at = 0.0
+        self._names = []
+        self._idx = None
+
+    def names(self):
+        now = time.time()
+        if now - self._at < self.refresh_s:
+            return self._names
+        self._at = now                  # a failed read is not retried at once
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % self.path, uri=True,
+                                  timeout=2.0)
+            rows = con.execute(
+                "SELECT DISTINCT name FROM ais_vessel WHERE name IS NOT NULL"
+                " ORDER BY last_seen DESC LIMIT %d" % self.MAX).fetchall()
+            con.close()
+        except Exception:                                 # noqa: BLE001
+            return self._names
+        out, seen = [], set()
+        for (n,) in rows:
+            k = name_key(n)
+            if len(k) < 5 or k in seen or k.replace(" ", "").isdigit():
+                continue
+            if all(w in _COMMON_WORDS for w in k.split()):
+                continue
+            seen.add(k)
+            out.append((k, _display(n)))
+        self._names = out
+        self._idx = None
+        return out
+
+    def index(self):
+        """The names, bucketed for matching; rebuilt only on a refresh."""
+        names = self.names()
+        if getattr(self, "_idx", None) is None:
+            self._idx = _Index(names)
+        return self._idx
+
+
+_FUNC_WORDS = {"the", "di", "de", "of", "and", "la", "del", "da", "du",
+               "le", "el", "a"}
+
+
+def _phon(w):
+    """A crude sound skeleton, so Serial, Sero and Cello can all sit near
+    Cielo: soft c is s, sh and ch are one sound, vowels after the first
+    letter go, doubled letters collapse."""
+    w = re.sub(r"[^a-z]", "", w.lower())
+    for a, b in (("ph", "f"), ("sh", "x"), ("ch", "x"), ("ck", "k"),
+                 ("qu", "k"), ("ce", "se"), ("ci", "si"), ("cy", "sy"),
+                 ("c", "k"), ("z", "s"), ("q", "k"), ("w", ""), ("y", "")):
+        w = w.replace(a, b)
+    if not w:
+        return ""
+    w = w[0] + re.sub(r"[aeiouh]", "", w[1:])
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
+def _word_score(a, b):
+    if a == b:
+        return 1.0
+    if a in _FUNC_WORDS and b in _FUNC_WORDS:
+        return 0.9
+    r = difflib.SequenceMatcher(None, a, b).ratio()
+    pa, pb = _phon(a), _phon(b)
+    p = difflib.SequenceMatcher(None, pa, pb).ratio() if pa and pb else 0.0
+    # The skeleton is a hint, not a vote of its own: it counts for less.
+    return max(r, 0.9 * p)
+
+
+def _span_score(span, name):
+    """0..1 for a spoken span against a registry name of the same number
+    of words, weighted by word length so that "new york" matching exactly
+    outweighs one garbled word. 0 if the shapes differ or any word is
+    wholly unrelated."""
+    if len(span) != len(name):
+        return 0.0
+    tot = got = 0.0
+    for a, b in zip(span, name):
+        w = max(len(a), len(b))
+        sc = _word_score(a, b)
+        if sc < 0.45:
+            return 0.0
+        tot += w
+        got += w * sc
+    return got / tot if tot else 0.0
+
+
+class _Index:
+    """Names bucketed by word count, with their words pre-split."""
+
+    def __init__(self, names):
+        self.by_n = {}
+        self.keys = set()
+        for k, disp in names:
+            self.keys.add(k)
+            self.by_n.setdefault(len(k.split()), []).append(
+                (k, k.split(), disp))
+
+
+def _rank(words, idx, floor):
+    """[(score, key, display)] best first for a span of words.
+
+    A span of several words must keep at least one real word of the name
+    EXACTLY ("new york" in "Cielo di New York"). That is the evidence that
+    this is that name and not another of the thousands that sound a little
+    like it: against a registry this size, sound alone finds a plausible
+    ship for almost any two words of speech."""
+    if sum(len(w) for w in words) < 5:
+        return []
+    if all(w in _COMMON_WORDS for w in words):
+        return []
+    out = []
+    for k, kw, disp in idx.by_n.get(len(words), ()):
+        # An initial that is neither the same letter nor the same sound is
+        # how "elalro" ends up standing in for "cello". Cheap, so first.
+        if (words[0][0] != kw[0][0]
+                and _phon(words[0])[:1] != _phon(kw[0])[:1]):
+            continue
+        exact = sum(len(a) for a, b in zip(words, kw)
+                    if a == b and a not in _FUNC_WORDS)
+        if not exact:
+            continue
+        # One letter in common ("C" in "Shawna C" and "Seana C") is not
+        # evidence of anything, and a name that was heard right but is not
+        # in the registry must never be overwritten by its nearest
+        # neighbour. So the words that matched exactly must carry real
+        # weight (six letters: "new york"), unless every word that
+        # differs sounds the same as the registry's, which is only a
+        # spelling.
+        if exact < 6 and not all(
+                _phon(a) == _phon(b) for a, b in zip(words, kw)
+                if a != b and not (a in _FUNC_WORDS and b in _FUNC_WORDS)):
+            continue
+        sc = _span_score(words, kw)
+        if sc >= floor:
+            out.append((sc, k, disp))
+    out.sort(reverse=True)
+    return out
+
+
+def _pick(words, idx, floor1, floorn, margin=0.06):
+    """The one registry name this span is a garble of, or None. A single
+    word is never repaired on its own (floor1 above 1 turns it off): one
+    word of speech sounds like some ship's name far too often."""
+    if len(words) == 1 and floor1 > 1:
+        return None
+    floor = floor1 if len(words) == 1 else floorn
+    best = _rank(words, idx, floor)
+    if not best:
+        return None
+    if best[0][1] == " ".join(words):
+        return None                      # already a registry name
+    if len(best) > 1 and best[1][0] > best[0][0] - margin:
+        return None                      # no clear winner
+    return best[0]
+
+
+def correct_vessel_names(text, names, floor1=1.1, floorn=0.75):
+    """Repair a garbled vessel name against the registry.
+
+    names is VesselNames.names() or any list of (key, display). Returns
+    (text, fixes). See the block comment above for the two cases and for
+    why nothing else is attempted.
+    """
+    if not text or not names:
+        return text, []
+    idx = names if isinstance(names, _Index) else _Index(names)
+    fixes = []
+
+    # 1. The name after a vessel type. Commas do not end the span -- a
+    # pause inside a name is how "Cielo, di New York" is dictated -- but a
+    # full stop, a stop word, or six words do.
+    for m in _ANCHOR.finditer(text):
+        words = []
+        for w in _WORD.finditer(text, m.end()):
+            gap = text[(words[-1].end() if words else m.end()):w.start()]
+            if re.search(r"[.;!?]", gap):
+                break
+            if w.group(0).lower() in _SPAN_STOP:
+                break
+            words.append(w)
+            if len(words) == 6:
+                break
+        keys = [x.group(0).lower().strip("'") for x in words]
+        # A name that is already right, at any length, means leave it.
+        if any(" ".join(keys[:n]) in idx.keys
+               for n in range(1, len(keys) + 1)):
+            continue
+        cand = []
+        for n in range(1, len(keys) + 1):
+            win = _pick(keys[:n], idx, floor1, floorn)
+            if win:
+                cand.append((win[0], n, win))
+        if cand:
+            cand.sort(reverse=True)
+            sc, n, win = cand[0]
+            a, b = words[0].start(), words[n - 1].end()
+            heard = text[a:b]
+            fixes.append((heard, win[2]))
+            text = text[:a] + win[2] + text[b:]
+            # The same garble recurs later in the same message ("Dad
+            # Mercury calling ... Dad Mercury traffic"); one repaired and
+            # one not would leave the log disagreeing with itself.
+            text = re.sub(r"\b%s\b" % re.escape(heard), win[2], text,
+                          flags=re.I)
+            break
+
+    # 2. The opening hail, repeated.
+    segs = []
+    for sm in re.finditer(r"[^,.;!?]+", text[:90]):
+        if len(segs) == 3:
+            break
+        segs.append((sm.start(), sm.end(),
+                     [w.lower().strip("'") for w in _WORD.findall(sm.group(0))]))
+    scored = []
+    for a, b, ws in segs:
+        if not ws or sum(len(w) for w in ws) < 5 \
+                or all(w in _COMMON_WORDS for w in ws):
+            scored.append(None); continue
+        if " ".join(ws) in idx.keys:
+            scored.append(("exact", " ".join(ws))); continue
+        win = _pick(ws, idx, 1.1, 0.78)
+        scored.append(("fuzzy", win[1], win[0]) if win else None)
+    groups = {}
+    for i, sc in enumerate(scored):
+        if sc is not None:
+            groups.setdefault(sc[1], []).append((i, sc))
+    for k, members in groups.items():
+        exact = any(sc[0] == "exact" for _, sc in members)
+        fuzzy = [(i, sc) for i, sc in members if sc[0] == "fuzzy"]
+        # Without a repetition that is already exact, the repetitions must
+        # agree with the registry closely, not just land on the same name.
+        if not exact:
+            fuzzy = [(i, sc) for i, sc in fuzzy if sc[2] >= 0.9]
+        if not fuzzy or not (exact or len(fuzzy) >= 2):
+            continue
+        disp = next((d for kk, _, d in idx.by_n.get(len(k.split()), ())
+                     if kk == k), None)
+        if not disp:
+            continue
+        for i, sc in sorted(fuzzy, reverse=True):     # right to left
+            a, b, _ = segs[i]
+            seg = text[a:b]
+            lead = len(seg) - len(seg.lstrip())
+            core = seg.strip()
+            if core.lower() == disp.lower():
+                continue
+            fixes.append((core, disp))
+            text = text[:a + lead] + disp + text[a + lead + len(core):]
+        break
     return text, fixes
 
 
@@ -872,10 +1200,22 @@ class Engines:
                  reroll_max_compress=3.0, reroll_min_s=4.0,
                  idle_release_s=DEFAULT_IDLE_RELEASE_S,
                  second_pass_on_empty=True, second_pass_min_s=None,
-                 log=None):
+                 log=None, ais_db=None, vessel_names=True):
         self.wk = wk
         self.home = home
         self.max_nm = max_nm
+        # The AIS registry, for repairing garbled vessel names. ais.db sits
+        # beside watchkeeper.db; with neither known the repair is off.
+        self.vnames = None
+        if vessel_names:
+            p = ais_db
+            if not p:
+                dbp = getattr(wk, "DB_PATH", None)
+                if dbp:
+                    p = os.path.join(os.path.dirname(os.path.abspath(dbp)),
+                                     "ais.db")
+            if p:
+                self.vnames = VesselNames(p)
         self.parakeet_model = parakeet_model
         self.whisper_model = whisper_model
         self.quant = quant
@@ -1034,8 +1374,20 @@ class Engines:
         """
         text, pw, unknown = normalise_prowords(raw)
         text, station = correct_station(text)
+        text, _names = self._fix_vessel_names(text)
         text, freq = normalise_frequency(text)
         return text, pw, unknown, station, freq
+
+    def _fix_vessel_names(self, text):
+        """Vessel-name repair against the AIS registry; never raises."""
+        if not self.vnames or not text:
+            return text, []
+        try:
+            return correct_vessel_names(text, self.vnames.index())
+        except Exception as exc:                          # noqa: BLE001
+            if self.log:
+                self.log.warning("vessel name repair skipped: %s", exc)
+            return text, []
 
     def _crop_decode(self, audio, sr, crop=None):
         """One decode at one crop. crop=None means the configured one."""
@@ -1265,6 +1617,11 @@ class Engines:
             res.flags.append(
                 'vocabulary corrected: %s'
                 % ", ".join('"%s" -> "%s"' % f for f in _vocab_fixes[:3]))
+        res.text, _name_fixes = self._fix_vessel_names(res.text)
+        if _name_fixes:
+            res.flags.append(
+                'vessel name matched to AIS registry (heard -> logged): %s'
+                % ", ".join('"%s" -> "%s"' % f for f in _name_fixes[:3]))
         res.text, _freq_fixes = normalise_frequency(res.text)
         if _freq_fixes:
             res.flags.append(
@@ -1447,7 +1804,9 @@ def main():
                   chunk_s=args.chunk_s,
                   cpu_threads=int(s.get("cpu_threads", 2)),
                   beam_size=int(s.get("beam_size", 2)),
-                  second_pass_on_empty=not args.no_empty_pass)
+                  second_pass_on_empty=not args.no_empty_pass,
+                  ais_db=os.path.join(os.path.dirname(s["_db_path"]),
+                                      "ais.db"))
 
     rows, t_start = [], time.time()
     for i, c in enumerate(clips, 1):
