@@ -334,6 +334,9 @@ PRIMARY_MODEL_PATH = ""
 # all three station IDs on row 19454, where the front alone did not.
 # Head and tail are separate: a squelch burst at the start, a cut-off
 # decay at the end. Set any to 0 to disable. Evidence is one clip.
+# Measure the squelch noise at each end of every recording and cut just that.
+# The fixed trims below are used only when this is off.
+EDGE_MEASURE = True
 EDGE_HEAD_TRIM_MS = 400.0
 EDGE_HEAD_PAD_MS = 1000.0
 EDGE_TAIL_TRIM_MS = 400.0
@@ -354,6 +357,7 @@ REROLL_MIN_CPS = 10.0        # below this many chars/s, re-roll
 REROLL_MARGIN = 1.5          # an alternative must be this much longer, in words
 REROLL_MAX_COMPRESS = 3.0    # above this it is a loop, not a transcript
 REROLL_MIN_S = 4.0           # short clips are legitimately sparse
+REROLL_SHORT_QUALITY = 75.0  # clear clips that gave a word or nothing: look again
 # Encoder activations are quadratic in input length: a 373 s broadcast cost
 # 3.2 GB and was OOM-killed on an 8 GB Pi. Longer clips are split at the
 # quietest point near the boundary so a spoken coordinate is not cut in half.
@@ -1739,6 +1743,8 @@ STORAGE_OVERRIDES = {
 }
 
 RADIO_OVERRIDES = {
+    "edge_measure": "EDGE_MEASURE",
+    "reroll_short_quality": "REROLL_SHORT_QUALITY",
     "band_watch": "BAND_WATCH",
     "primary_model": "PRIMARY_MODEL",
     "primary_quant": "PRIMARY_QUANT",
@@ -4132,6 +4138,8 @@ class Transcriber(threading.Thread):
             reroll_margin=REROLL_MARGIN,
             reroll_max_compress=REROLL_MAX_COMPRESS,
             reroll_min_s=REROLL_MIN_S,
+            edge_measure=EDGE_MEASURE,
+            reroll_short_quality=REROLL_SHORT_QUALITY,
             cpu_threads=CPU_THREADS,
             beam_size=BEAM_SIZE,
             idle_release_s=SECOND_IDLE_RELEASE_S,
@@ -4292,6 +4300,7 @@ class Transcriber(threading.Thread):
         t0 = elapsed()
         res = self.engines.transcribe(
             audio, sr, readable=readable_ok, prompt=self.prompt,
+            quality=readable,
             on_first=lambda t: self.store.update_transcript_text(
                 row_id, strip_annotations(t)))
         rtf = (elapsed() - t0) / max(dur, 1e-6)

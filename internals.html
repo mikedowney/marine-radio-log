@@ -1160,8 +1160,9 @@ cut real audio out of every seam.</p>
 three-second vessel hail is left alone. Set any of the four to 0 to disable
 that edge.</p>
 
-<p><strong>In service: head trim 400&nbsp;ms, tail trim 100&nbsp;ms, both
-pads 0.</strong> Padding was adopted on the strength of the clip above and
+<p><strong>The fixed trims are 400&nbsp;ms at the head and 100&nbsp;ms at the
+tail, both pads 0.</strong> They now apply only with
+<a href="#edgemeasure">measuring</a> switched off. Padding was adopted on the strength of the clip above and
 withdrawn two days later: it added 196 characters there and cost two other
 broadcasts about 80% of their text. Trimming alone carries the benefit, and
 costs no extra CPU &mdash; it removes audio rather than adding it.</p>
@@ -1249,6 +1250,30 @@ decodes at every setting from 100&nbsp;ms up and comes back empty at 0.</p>
   any shift of the input perturbs it. There is no better number to find. The
   remedy is a second roll, not a different setting.</p>
 </div>
+
+<h4 id="edgemeasure">What runs now: the burst is measured</h4>
+
+<p>With <code>edge_measure</code> on, the default, the fixed trims above are not
+used. <code>measure_edges()</code> finds the noise at each end of the recording
+and cuts just that. On an idle channel the preroll is nearly all open-squelch
+hiss, about 0.38&nbsp;s of it, and 400&nbsp;ms is right. A reply that follows
+straight on opens with only 0.04&ndash;0.08&nbsp;s of hiss, and the fixed cut
+took a third of a second of speech with it.</p>
+
+<ul>
+  <li><strong>Head.</strong> Hiss is broadband and steady. It ends at the first
+      20&nbsp;ms whose spectrum is not flat, or where the level drops
+      10&nbsp;dB: carrier up, nobody speaking yet. At most
+      0.45&nbsp;s.</li>
+  <li><strong>Tail.</strong> The squelch mutes to exact silence when the carrier
+      goes, so the cut is there, along with the click before it, unless a voice
+      follows. A dropout is muted too, and what comes after it can be the last
+      word. At most 0.6&nbsp;s.</li>
+</ul>
+
+<p>The same 101 clips were decoded both ways. Of 36 clear, short ones logged as
+a word or two, usually <em>Yeah</em>, 20 gained at least two words. Of 38 that
+already read well, 3 gained words and one lost its last three.</p>
 
 <h3 id="reroll">3.7.5 Parakeet: re-rolling a suspect decode</h3>
 
@@ -1349,7 +1374,7 @@ within 1.1 of discarding a correct decode, because dense genuine speech is not
 a loop.</p>
 
 <div class="warn-box">
-  <b>A decode that came back empty is never re-rolled</b>
+  <b>A decode that came back empty is not re-rolled here</b>
   <p>A re-roll is a comparison, and a comparison needs something to compare
   against. With text in hand an alternative has to clear the margin and the
   loop guard. With nothing in hand it only has to exist &mdash; ten words beat
@@ -1404,6 +1429,19 @@ recovery can be checked rather than taken on trust.</p>
   that, and nothing needs to: a margin tight enough to catch it would also
   reject real recoveries.</p>
 </div>
+
+<h4 id="shortlook">A second look at short, clear clips</h4>
+
+<p><em>Yeah</em> is what this model says to a clip it could not start on. The
+rules above leave such clips alone, because short clips often are one word and
+an empty result has nothing to be compared with. Both reasons were learned on
+unreadable audio. So where readability is at least
+<code>reroll_short_quality</code> (75), <code>_refine_short()</code> decodes a
+clip that gave a word or nothing at two more crops. A sparse result needs
+<code>reroll_margin</code> times the words to be replaced; an empty one is
+replaced only when both crops agree, which noise does not manage. Each is noted
+in <code>reject_reason</code>. The cost is two short decodes, which adds to the
+backlog when the band is busy.</p>
 
 <h3 id="prowords">3.8 Prowords, and why there is no phrase filter</h3>
 
@@ -1619,6 +1657,45 @@ ordinary words are never matched. The names are re-read every ten minutes.</p>
 
 <p>Each repair is flagged in <code>reject_reason</code> as <em>vessel name
 matched to AIS registry</em>, with what was heard and what was logged.</p>
+
+<h3 id="wordlist">3.8.2 The operator&rsquo;s own list: words.txt</h3>
+
+<p>The built-in rules cover what any marine receiver will meet. Local names go
+in <code>words.txt</code>, beside the programs, as <code>what it wrote = what
+was said</code>. The file&rsquo;s timestamp is looked at before every message
+and the file read again only when it has changed, so an edit needs no
+restart. It runs after the built-in rules.</p>
+
+<ul>
+  <li>Whole words, capitals on the left ignored, and runs of spaces treated as
+      one. Punctuation inside a phrase must match. The right side is written as
+      typed, except that a correction starting a sentence gets a capital.</li>
+  <li>The longest phrase wins, whatever the order of the lines. The list is then
+      gone over again until nothing changes, five times at most:
+      <em>coastal sector OLA</em> needs <em>coastal sector</em> put right before
+      <em>sector OLA</em> can match. Avoid two lines that undo each
+      other.</li>
+  <li>A phrase already in its corrected form is left alone, so
+      <code>cat = Cat Express</code> does not double an existing <em>Cat
+      Express</em>.</li>
+  <li>The left side needs at least three letters or digits. A line that breaks a
+      rule is skipped and named in the log; <code>asr_engines.py
+      --check-words "some text"</code> lists what is in force and shows what it
+      does to the text.</li>
+</ul>
+
+<h4 id="reword">Applying it to messages already logged</h4>
+
+<p><code>reword.py</code> goes over the last 2 days, prints each change and asks
+before saving. It keeps the wording each message had before it first touched it
+in <code>~/watchkeeper/reword_state.json</code> and always works from that, so
+a line that is edited or removed also puts right what it did in an earlier run.
+It cannot do that for messages corrected as they arrived, where only the note
+says what was replaced. Rows corrected by hand are skipped. A reworded message
+that now names a vessel is tagged; <code>--tags</code> looks at every message.
+Tags are only ever added, and one-word names only for favourites or after
+<em>vessel</em>. <code>--undo</code> puts back the last run, up to ten in
+turn; <code>--days</code> reaches further back.</p>
 
 <h3>3.9 faster-whisper: why there is no decoder prompt</h3>
 
@@ -2252,6 +2329,18 @@ Several signals are weighed at once:</p>
       <td><em>MV PACIFIC</em> and <em>PACIFIC</em> are the same vessel. Bare
           <em>Pacific</em> usually is not, so a two-word floor applies before
           a prefix may be stripped.</td></tr>
+  <tr><td>A call to Traffic</td>
+      <td><em>Cat Express traffic</em> opens a call to her; <em>San Pedro
+          Traffic, Cat Express</em> is her calling. Rarity fails for exactly
+          these vessels: they call several times a day, so their own words stop
+          being rare here. Names of two words or more. Openers such as
+          <em>okay</em> and <em>good morning</em> are ignored in front of the
+          name, and a bare <em>uh</em> or <em>um</em> is ignored for any
+          name.</td></tr>
+  <tr><td>Closing address</td>
+      <td><em>Thank you very much, Cat Express</em>: named last and set off by a
+          comma. Two words or more, since one word there is usually just the end
+          of the sentence.</td></tr>
   <tr><td>Exceptions</td>
       <td>A list of common words that are also vessel names, and the inverse
           &mdash; distinctive names that should always tag. Being named
@@ -2261,6 +2350,16 @@ Several signals are weighed at once:</p>
 
 <p>The bias is deliberately towards tagging. A wrong name is visible at a
 glance; a missed hail is not.</p>
+
+<h4 id="latetags">Messages transcribed late</h4>
+
+<p>The receiver transcribes newest first, so when the band is busy an older
+message waits. Six and a half minutes has been seen, and a tagger that looked
+back five never saw those. It now goes over the last hour on every pass and
+remembers the text it last matched each message on, so an unchanged one costs a
+lookup. A message tagged more than a minute after it was said takes the
+vessel&rsquo;s position from her track at that moment, and the boat&rsquo;s own
+from the message, rather than from where everything is now.</p>
 
 <h3 id="dscdecode">3.19 DSC on Ch70</h3>
 
@@ -2345,6 +2444,13 @@ cap.</p>
   <tr><td><code>ais_match.py</code></td>
       <td>Decides whether a transcript names a vessel AIS can see. See
           <a href="#matching">&sect;3.18</a>.</td></tr>
+  <tr><td><code>words.txt</code></td>
+      <td>The operator&rsquo;s own corrections. Read while running. See
+          <a href="#wordlist">&sect;3.8.2</a>.</td></tr>
+  <tr><td><code>reword.py</code></td>
+      <td>Applies <code>words.txt</code>, and any missing vessel tags, to
+          messages already logged. See <a href="#reword">Applying
+          it</a>.</td></tr>
   <tr><td><code>dsc_decode.py</code></td>
       <td>Ch70 DSC decoding. Third-party, MIT; the licence travels with it as
           <code>dsc_decode.LICENSE</code>.</td></tr>
@@ -2540,6 +2646,14 @@ later &mdash; with one exception noted under <code>[web]</code> below.</p>
       <td>A plain directory holding the model and its <code>.data</code> file side by side.
       Required for fp32: the Hugging Face cache stores every file as a symlink and ONNX
       Runtime refuses to follow external data out of the resolved directory.</td></tr>
+  <tr><td><code>edge_measure</code></td>
+      <td><code>true</code> by default: measure the squelch noise at each end of
+          every recording and cut just that. The fixed trims below are used only
+          when it is off. See <a href="#edgemeasure">3.7.4</a>.</td></tr>
+  <tr><td><code>reroll_short_quality</code></td>
+      <td>75. At or above this readability, a short clip that gave a word or
+          nothing is looked at again. See
+          <a href="#shortlook">3.7.5</a>.</td></tr>
   <tr><td><code>edge_head_trim_ms</code>, <code>edge_tail_trim_ms</code></td>
       <td>Audio cut from each end before decoding. Head 400, tail 100 &mdash; they
       are not symmetric, and the head value must track <code>PREROLL_S</code>.

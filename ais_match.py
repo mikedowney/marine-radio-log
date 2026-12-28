@@ -88,6 +88,48 @@ HAIL = re.compile(
 # Cheers, Long Beach 5" for a vessel called CHEERS).
 LONG_BEACH = re.compile(r"\blong beach \w+", re.I)
 
+# The vessel traffic service, by the names it is called. Without it a call
+# to them carried no hail at all, and the name had to stand on the rarity of
+# its own words -- which a vessel loses by being talked about. CAT EXPRESS
+# and STARSHIP EXPRESS call in several times a day, so "cat" and "express"
+# stopped being rare here, and "Vessel traffic, Cat Express" was not tagged
+# to her. Multi-word names only, like LONG_BEACH.
+STATION = (r"(?:san pedro|vessel|long beach|los angeles|l\.?a\.?)"
+           r"[ ,]+traffic")
+TRAFFIC_HAIL = re.compile(r"\b%s\b" % STATION, re.I)
+# "Cat Express traffic": her name, then who is calling her.
+TRAFFIC_AFTER = re.compile(
+    r"[ ,.]+(?:(?:san pedro|vessel|long beach)[ ,]+)?traffic\b", re.I)
+# "San Pedro Traffic, Cat Express": the caller names herself second.
+TRAFFIC_BEFORE = re.compile(r"\b%s[ ,.]+$" % STATION, re.I)
+
+
+# What people say while they get going. "Uh Sarah C traffic" is the same call
+# as "Sarah C traffic", but the "uh" put her second and she was not tagged.
+# A hesitation says nothing, so it is ignored for any name. The other openers
+# are words in their own right and are ignored only where a name has two
+# words or more and Traffic is named with her.
+HESITATION = {"uh", "uhh", "um", "umm", "ah", "er", "erm", "hm", "hmm"}
+OPENER = HESITATION | {"oh", "ok", "okay", "yeah", "yes", "and", "so", "hey",
+                       "hi", "hello", "good", "morning", "afternoon",
+                       "evening"}
+
+
+def _nothing_but(text, words):
+    """True when `text` is empty, or holds only these words."""
+    return all(w in words for w in re.findall(r"[^\s,.!?]+", text.lower()))
+
+
+def _traffic_call(tr, a, b, words):
+    """'to', 'from' or None: a call between this vessel and Traffic."""
+    if len(words) < 2:
+        return None
+    if _nothing_but(tr[:a], OPENER) and TRAFFIC_AFTER.match(tr, b):
+        return "to"
+    if TRAFFIC_BEFORE.search(tr[:a]):
+        return "from"
+    return None
+
 # --- tolerating a mistranscribed name -------------------------------------
 # AIS says GIPSY DANGER and the transcriber heard "Gypsy Danger"; a hail
 # says the name twice and one copy came through as "Laura Island". Fuzzy
@@ -458,10 +500,20 @@ def _vocative_at(tr, a, b):
     routine on Ch12 -- failed every rule, while the same name followed
     by a comma tagged fine.
     """
-    if tr[:a].strip():
+    if not _nothing_but(tr[:a], HESITATION):
         return False
     return (VOCATIVE_PUNCT.match(tr, b) is not None
             or not tr[b:].strip())
+
+
+def _closing(tr, a, b, words):
+    """"Thank you very much, Cat Express": named last, and set off.
+
+    Multi-word names only. One word after a comma at the end of a sentence
+    is usually just the end of the sentence.
+    """
+    return (len(words) >= 2 and not tr[b:].strip(" .!?")
+            and re.search(r"[,.]\s*$", tr[:a]) is not None)
 
 
 def _vocative(tr, m):
@@ -565,13 +617,18 @@ def match_all(transcript, vessels, limit=4):
                 # word being used as a name", and the address
                 # position answers that directly.
                 rule = "address position"
+            elif _traffic_call(transcript, m.start(), m.end(), v["words"]):
+                rule = "traffic call"
+            elif _closing(transcript, m.start(), m.end(), v["words"]):
+                rule = "closing address"
             else:
                 a = max(0, m.start() - 60)
                 b = min(len(transcript), m.end() + 60)
                 ctx = transcript[a:b]
                 hail = (HAIL.search(ctx)
                         or (len(v["words"]) >= 2
-                            and LONG_BEACH.search(ctx)))
+                            and (LONG_BEACH.search(ctx)
+                                 or TRAFFIC_HAIL.search(ctx))))
                 if hail:
                     if len(v["words"]) >= 2:
                         rule = "multiword + hail"
@@ -635,11 +692,15 @@ def match_all(transcript, vessels, limit=4):
                     # The rule the exact branch has always had. Its
                     # absence here meant a dropped letter lost the tag.
                     rule = "address position"
+                elif (not in_bc
+                      and _traffic_call(transcript, a, b, v["words"])):
+                    rule = "traffic call"
                 elif not in_bc:
                     lo = max(0, a - 60)
                     hi = min(len(transcript), b + 60)
                     ctx = transcript[lo:hi]
-                    if HAIL.search(ctx) or LONG_BEACH.search(ctx):
+                    if (HAIL.search(ctx) or LONG_BEACH.search(ctx)
+                            or TRAFFIC_HAIL.search(ctx)):
                         rule = "multiword + hail"
                     else:
                         # The rule the exact branch has, for the same
@@ -662,10 +723,24 @@ def match_all(transcript, vessels, limit=4):
                     first = ("fuzzy: " + rule, a)
         if first:
             role = _role(transcript, first[1])
+            if role is None and first[0] == "closing address":
+                # "Traffic, Catalina Jet" is her calling, whatever became of
+                # the word before "traffic". "Thank you very much, Cat
+                # Express" is said to her. "Thank you. Polar Discovery" could
+                # be either, so it claims neither.
+                before = transcript[:first[1]]
+                if re.search(r"\btra(?:ff?|pp?|v)ic[ ,.]+$", before, re.I):
+                    role = "from"
+                elif re.search(r"\bthank(?:s| you)\b[^,.]*,\s*$", before, re.I):
+                    role = "to"
             if role is None and first[0] == "address position":
                 # Procedure puts the called station first, so this is
                 # known without a "this is" in the text to pivot on.
                 role = "to"
+            elif role is None and first[0].endswith("traffic call"):
+                at = first[1]
+                role = ("from" if TRAFFIC_BEFORE.search(transcript[:at])
+                        else "to")
             out.append(dict(v, rule=first[0], role=role, at=first[1]))
         if len(out) >= limit:
             break

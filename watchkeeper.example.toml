@@ -77,6 +77,10 @@ base_dir  = "~/watchkeeper"
 # transmission when either edge is abrupt; treating both ends recovered the
 # proword and the station ID where treating the front alone did not. Set any
 # of these to 0 to disable that edge.
+#
+# edge_measure finds the squelch noise at each end of every recording and cuts
+# just that. The fixed trims are used only when it is false.
+edge_measure      = true
 edge_head_trim_ms = 400.0
 edge_head_pad_ms  = 0.0
 edge_tail_trim_ms = 100.0
@@ -96,7 +100,7 @@ edge_tail_pad_ms  = 0.0
 # compresses no better than reroll_max_compress (the loop guard -- real
 # decodes compress at 1.75-1.94, a looping one at 12.96).
 #
-# A decode that came back EMPTY is never re-rolled: with nothing to compare
+# A decode that came back EMPTY is not re-rolled by this rule: with nothing to compare
 # against, any invention wins. Those keep the second pass, whose output is
 # marked low precisely because that is where invention happens.
 reroll              = true
@@ -104,6 +108,9 @@ reroll_min_cps      = 10.0
 reroll_margin       = 1.5
 reroll_max_compress = 3.0
 reroll_min_s        = 4.0
+# A short clip at or above this readability that gave one word or nothing is
+# looked at again. An empty one is replaced only when two tries agree.
+reroll_short_quality = 75.0
 
 # Retry an implausibly sparse decode against the raw, untreated audio. Good
 # decodes run 10-17 characters per second; the known failures sat at 3.2, so

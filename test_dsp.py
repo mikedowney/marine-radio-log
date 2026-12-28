@@ -297,6 +297,31 @@ def test_am_demod_and_gate():
     print("AM demodulation + carrier gate: OK")
 
 
+def test_measure_edges():
+    """Squelch noise is cut; speech beside it, or after a dropout, is not."""
+    try:
+        from asr_engines import measure_edges
+    except ImportError as e:
+        print(f"measured edges: SKIPPED ({e})")
+        return
+    sr, rng = 16000, np.random.default_rng(1)
+    hiss = lambda s: rng.normal(size=int(s * sr)) * .3
+    tt = lambda s: np.arange(int(s * sr)) / sr
+    voice = lambda s: sum(np.sin(2 * np.pi * 140 * k * tt(s)) / k
+                          for k in range(3, 18)) * .3
+    mute = lambda s: np.zeros(int(s * sr))
+    j = lambda *p: np.concatenate(p).astype(np.float32)
+    h, t = measure_edges(j(hiss(.07), voice(1.5), mute(.15), hiss(.03),
+                           mute(.05)), sr)
+    assert .04 <= h <= .11 and .2 <= t <= .27, (h, t)
+    h, t = measure_edges(j(hiss(.38), voice(1.5), mute(.05)), sr)
+    assert .34 <= h <= .42 and t <= .09, (h, t)
+    h, t = measure_edges(j(hiss(.1), voice(1.2), mute(.06), voice(.4),
+                           mute(.1)), sr)
+    assert t <= .16, ("cut the last word", h, t)
+    print("measured edges: OK")
+
+
 def test_band_watch():
     """A faint copy is traced to its source; a real call is not blamed."""
     src, img, real = 156_675_000, 156_475_000, 156_425_000
@@ -353,6 +378,7 @@ if __name__ == "__main__":
     test_calibration_from_reference()
     test_calibration_refuses_occupied_reference()
     test_antenna_power_alarm()
+    test_measure_edges()
     test_band_watch()
     test_preset_geometry()
     test_am_demod_and_gate()

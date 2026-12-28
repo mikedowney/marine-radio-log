@@ -1,0 +1,11 @@
+# Words the decoder gets wrong, and what they should be.
+#
+#     what it wrote = what was said
+#
+# One a line. Capitals on the left do not matter. Whole words only, so
+# "tug" would not touch "tugboat". Lines starting with # are ignored.
+# Changes take effect from the next message; nothing needs restarting.
+# Every correction is noted on the message, with the original words.
+#
+# Be careful with phrases people really say: this list does not look at
+# the words around them. Longer phrases are safer than single words.

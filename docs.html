@@ -523,6 +523,18 @@ job for the technical manual.</p>
 by search like any other, which turns this into a way of rescuing traffic the
 decoder gave up on entirely.</p>
 
+<h3 id="wordlist">Words it keeps getting wrong</h3>
+
+<p>If the same mistake turns up again and again, whoever runs the receiver can
+add it to a list, <code>words.txt</code>, one to a line:</p>
+
+<pre><code>Point Firming = Point Fermin</code></pre>
+
+<p>Every new message is put right from then on, and a small program,
+<code>reword.py</code>, does the same for the last two days. Longer phrases are
+safer than single words, because the list does not look at what surrounds them.
+The <a href="/internals#wordlist">technical manual</a> has the rules.</p>
+
 <!-- ========================================================= -->
 <h2 id="finding">3. Finding something you heard earlier</h2>
 

@@ -21,6 +21,7 @@ needs is "where is this vessel now", so that is all that is stored.
 """
 
 import argparse, logging, math, os, re, socket, sqlite3, sys, time
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ais_decode as A
@@ -77,6 +78,9 @@ TAG_WINDOW_S = 3600
 # minutes. Writes are INSERT OR REPLACE, so re-tagging costs nothing and
 # a slow transcript is no longer lost because a faster one overtook it.
 RESCAN_LAG_S = 300
+# Tagged longer than this after it was said, a message takes its positions
+# from the track rather than from where everything is now.
+LATE_S = 60
 
 log = logging.getLogger("ais")
 
@@ -648,6 +652,8 @@ class Tagger:
         self.db = db
         self.wk_path = wk_path
         self._ves = None
+        self._done = {}         # (started_at, channel) -> text last matched
+        self._began = ""        # set only when this is the very first run
         self._ves_at = 0.0
         self._words_at = 0.0
         self._conn = None
@@ -679,7 +685,7 @@ class Tagger:
             return r[0]
         # First run: start from now. Backfilling would pair old speech
         # with today's positions, which is a fabrication, not a gap.
-        now = iso()
+        now = self._began = iso()
         self.db.execute("INSERT INTO tagger_state(id,watermark)"
                         " VALUES(1,?)", (now,))
         self.db.commit()
@@ -726,6 +732,32 @@ class Tagger:
             b = M.bearing_deg(own[0], own[1], v["lat"], v["lon"])
         return d, b
 
+    def _as_said(self, hit, started, chan, own):
+        """The vessel, and us, where each was when this was said.
+
+        For a message tagged late: the live row has moved on since, and
+        the track has not. With no track that far back the live fix
+        stands, as it always did.
+        """
+        at = int(datetime.fromisoformat(started).timestamp())
+        r = self.db.execute(
+            "SELECT t, lat, lon, sog FROM trk.ais_track WHERE mmsi=?"
+            " AND t BETWEEN ? AND ? ORDER BY t DESC LIMIT 1",
+            (int(hit["mmsi"]), at - M.MAX_POS_AGE_S, at + 60)).fetchone()
+        if r:
+            hit = dict(hit, lat=r[1] / 1e6, lon=r[2] / 1e6,
+                       pos_age_s=max(0, at - r[0]),
+                       sog=None if r[3] is None else r[3] / 10.0)
+        try:
+            o = self._wk().execute(
+                "SELECT own_lat, own_lon FROM history WHERE started_at=?"
+                " AND channel=?", (started, chan)).fetchone()
+            if o and o[0] is not None and o[1] is not None:
+                own = o
+        except sqlite3.Error:
+            pass                       # no such columns: use the live one
+        return hit, own
+
     def words(self):
         """Count every word in the log, for ais_match's rarity gate.
 
@@ -763,6 +795,14 @@ class Tagger:
         mark = self.watermark()
         floor = iso(time.time() - TAG_WINDOW_S)
         since = max(mark, floor)
+        # Messages are looked for over the whole hour, not from the
+        # watermark. The receiver transcribes newest first, so when the
+        # radio is busy an older message can wait: six and a half minutes
+        # has been seen, past the five the watermark lags, and it was never
+        # tagged. self._done holds the text each was last matched on, so an
+        # hour's worth costs a dictionary lookup each.
+        msince = max(floor, self._began)
+        young = iso(time.time() - RESCAN_LAG_S)
         ves = self.vessels()
         own = self.own()
         if not ves:
@@ -773,7 +813,7 @@ class Tagger:
             rows = wk.execute(
                 "SELECT started_at, channel, transcript FROM messages"
                 " WHERE started_at > ? AND transcript IS NOT NULL"
-                " AND trim(transcript) <> '' ORDER BY started_at", (since,)
+                " AND trim(transcript) <> '' ORDER BY started_at", (msince,)
             ).fetchall()
             dsc = wk.execute(
                 "SELECT id, self_id, address FROM dsc WHERE started_at > ?"
@@ -783,32 +823,40 @@ class Tagger:
             self._drop_conn()
             return 0, 0
 
+        self._done = {k: t for k, t in self._done.items() if k[0] > msince}
         for started, chan, tr in rows:
+            if self._done.get((started, chan)) == tr:
+                continue
             scanned += 1
             hits = M.match_all(tr, ves)
             if not hits:
+                # Tried again while it is recent: the vessel's name or
+                # position may arrive just after she spoke.
+                if started <= young:
+                    self._done[(started, chan)] = tr
                 continue
             # What this message was already tagged with, before the
-            # rewrite below. The watermark is held RESCAN_LAG_S back so
-            # a late transcript is not missed, which means every tagged
-            # message in the trailing five minutes is re-tagged on
-            # every pass -- sixty times, at TAG_EVERY. The writes are
-            # idempotent and cost nothing, but the log line was not:
-            # the same "vessel X on Ch14 -- 2.1 nm" appeared every five
-            # seconds for as long as the message stayed in the window,
-            # burying everything else in the journal and writing it all
-            # to the SD card. The DSC path below already guarded its
-            # log line this way; this one did not.
+            # rewrite below, so a tag is logged only when it is news.
             #
             # (started_at, channel) is the leading edge of the primary
             # key, so this is a seek, not a scan.
             was = {(r[0], r[1]) for r in self.db.execute(
                 "SELECT mmsi, role FROM message_vessel"
                 " WHERE started_at=? AND channel=?", (started, chan))}
+            self._done[(started, chan)] = tr
+            # After a restart the hour is gone over afresh. What was already
+            # tagged keeps the position it was given at the time.
+            if started <= young and ({str(h["mmsi"]) for h in hits}
+                                     <= {str(m) for m, _ in was}):
+                continue
             self.db.execute("DELETE FROM message_vessel WHERE started_at=?"
                             " AND channel=?", (started, chan))
+            late = started <= iso(time.time() - LATE_S)
             for i, hit in enumerate(hits):
-                d, b = self._fix(hit, own)
+                us = own
+                if late:
+                    hit, us = self._as_said(hit, started, chan, own)
+                d, b = self._fix(hit, us)
                 self.db.execute(
                     "INSERT OR REPLACE INTO message_vessel(started_at,"
                     " channel, mmsi, name, role, seq, lat, lon, own_lat,"
@@ -816,7 +864,7 @@ class Tagger:
                     " sog, tagged_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (started, chan, hit["mmsi"], hit["name"], hit["role"], i,
                      hit["lat"], hit["lon"],
-                     own[0] if own else None, own[1] if own else None,
+                     us[0] if us else None, us[1] if us else None,
                      d, b, hit["rule"], hit["pos_age_s"],
                      hit.get("sog"), iso()))
                 tagged += 1

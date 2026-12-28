@@ -312,7 +312,11 @@ may need:
 - **It drops the opening of a transmission when either edge is abrupt** — the
   proword and the station ID, which is to say the two most valuable parts.
   Trimming and padding *both* ends (`edge_head_trim_ms`, `edge_tail_trim_ms`)
-  recovered them; treating the front alone did not.
+  recovered them; treating the front alone did not. How much to cut is now
+  **measured on each clip** (`edge_measure`): the burst of squelch noise runs
+  from 0.04 to about 0.4 s, and a fixed 400 ms cut took the first words off
+  quick replies. On 36 clear clips logged as a word or two, 20 gained at least
+  two words.
 - **Encoder activations are quadratic in clip length.** A 373-second broadcast
   fed in whole cost 3.2 GB and was OOM-killed on an 8 GB board. Clips are split
   at `primary_chunk_s`, at the quietest point within two seconds of the
@@ -349,8 +353,10 @@ So a suspect decode is **re-rolled** at other crops and the fullest plausible
 result wins. Pass 1 is written immediately so the log stays current;
 refinement rewrites the row a few seconds later. A replacement must be 1.5×
 longer in words, and must not compress like a loop. A decode that came back
-*empty* is never re-rolled — with nothing to compare against, any invention
-wins, and "the decoder returned nothing" is at least true.
+*empty* is normally left alone — with nothing to compare against, any invention
+wins, and "the decoder returned nothing" is at least true. The exception is a
+short clip on clear audio (`reroll_short_quality`): that gets two more tries,
+and an empty one is replaced only when both agree on what was said.
 
 `docs.html` §5.7.5 has the measurements.
 
@@ -386,6 +392,41 @@ To run `faster-whisper` alone, as before, set `primary_model = ""`.
 
 ---
 
+### Your own word list
+
+Every harbour has words the decoder keeps getting wrong. Put them in
+`words.txt`, beside the programs:
+
+```
+Point Firming = Point Fermin
+ship list in channel = shift and listen channel
+```
+
+One a line: what it wrote, then what was said. The file is checked before every
+message, so an edit takes effect without a restart.
+
+- Whole words only, and capitals on the left do not matter. The right side is
+  written as you type it. Punctuation inside the phrase has to match.
+- The longest phrase wins, so the order of the lines does not matter. The list
+  is gone over again until nothing changes, so one correction can lead to
+  another.
+- It does not look at the words around a phrase, so prefer long ones.
+  `list in = listen` also changes "the vessel has a list in the harbor".
+- Every correction is noted on the message.
+
+`reword.py` applies the list to the last 2 days of the log. It shows what it
+would change and asks before saving:
+
+```bash
+~/reword.py             # reword, and tag any vessel now named
+~/reword.py --tags      # look for missing vessel tags on every message
+~/reword.py --undo      # put back the last run
+```
+
+It works from the wording before it first touched a message, so changing or
+removing a line also puts right what that line did in an earlier run. Messages
+corrected by hand are left alone.
+
 ## Installing
 
 Assumes a fresh Raspberry Pi OS (Debian 13 "trixie") with SSH enabled.
@@ -407,6 +448,7 @@ python3 -m venv ~/venv_wx
 cp watchkeeper.py webui.py asr_engines.py chart_tiles.py ~/
 cp docs.html internals.html refresh.sh brief_prompt.txt ~/
 cp -r docs ~/                                      # the manual's screenshots
+cp words.txt reword.py ~/                          # your own word list
 cp ais_ingest.py ais_match.py dsc_decode.py ~/     # optional: AIS and DSC
 cp watchkeeper.example.toml ~/watchkeeper.toml      # then edit it
 
@@ -795,11 +837,19 @@ The matcher works on several signals at once:
   heard, and Soundex catches that where exact matching does not.
 - **Prefixes.** *MV PACIFIC* and *PACIFIC* are the same vessel, but bare
   *Pacific* on its own is usually the ocean, so a two-word floor applies.
+- **Calls to Traffic.** "Cat Express traffic" and "San Pedro Traffic, Cat
+  Express" name a vessel by their shape. This matters most for the regulars,
+  whose names stop being rare because they call in every day. An "uh" or
+  "good morning" in front does not get in the way.
 - **Explicit exceptions.** Place names that are also vessel names, and
   distinctive names that should always be tagged.
 
 The deliberate bias is towards tagging: a wrong name is visible at a glance,
 a missed hail is not.
+
+When the radio is busy an older message can wait several minutes to be
+transcribed, so the tagger looks back an hour. A message tagged late gets the
+vessel's position from when it was said, taken from her track.
 
 **Names are also repaired in the transcript itself.** The decoder has no idea
 what ships exist, so *Pan Spirit* can come out as *Panny Spirit*. `asr_engines.py`
@@ -1151,6 +1201,8 @@ troubleshooting.
 |---|---|
 | `watchkeeper.py` | The receiver: DSP, squelch, recording, scheduling, storage |
 | `asr_engines.py` | The two-pass transcription layer: Parakeet, `medium.en`, and the rules that decide which clip gets which |
+| `words.txt` | Your own list of words the decoder gets wrong |
+| `reword.py` | Applies `words.txt`, and any missing vessel tags, to messages already in the log |
 | `webui.py` | The web interface — standard library only, no framework |
 | `chart_tiles.py` | The local store of NOAA chart squares, and the command that fills it |
 | `ais_ingest.py` | AIS reception: NMEA in, the target, vessel and track stores out |

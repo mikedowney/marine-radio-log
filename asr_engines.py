@@ -360,12 +360,193 @@ _MARINER_SLOT = re.compile(
 # marine VHF channel in about two centuries. "hailing" is said constantly.
 _HALING = re.compile(r"\bhaling\b", re.I)
 
+# "Keep a sharp lookout for Wales." The two sound alike and the decoder was
+# taught on general speech, where the country is the commoner word. On this
+# radio it is always the animal, unless it belongs to a name.
+_WALES = re.compile(r"\b(wale)(s?)\b", re.I)
+_WALES_NAME = re.compile(r"(?:\b(?:prince|princess)\s+of|\bnew\s+south"
+                         r"|\b(?:north|south|mid)|\bengland\s+and)\s+$", re.I)
+
+
+# "San Pedro Traffic" is the vessel traffic service's callsign, said hundreds
+# of times a day and spelled a new way each time. Everything here is anchored
+# on the word "traffic" (or a misspelling of it) straight after, so San Pedro
+# the place and a man called Sam Peter are not touched.
+_TRAFFIC = r"(?:traff?ick?|trapp?ick?|traviks?|travic|draffic)"
+_SAN_PEDRO = re.compile(
+    r"\b(?:(?:san|sam|sun|sand|dan|damn|zan|stan)\s+"
+    r"(?:pedro|petro|peter|pietro|padro|federal|bedro|bedo)"
+    r"|[sz]?a[nm]?[pb]e[dt]r?o)\s+" + _TRAFFIC + r"\b", re.I)
+# With "San Pedro" itself right, even an ordinary word can be "traffic".
+_SAN_PEDRO_T = re.compile(
+    r"\bsan\s+pedro\s+(?:tropics?|travis|trap\s+pick)\b", re.I)
+# "Speed of traffic" is also ordinary English. It is the callsign only where a
+# callsign goes: a phrase by itself, not "what is the speed of traffic".
+_SPEED_OF = re.compile(
+    r"(?:^|(?<=[.,!?]\s))speed\s+of\s+traffic(?=\s*(?:$|[.,!?]|this\s+is\b))",
+    re.I)
+# Not words, so there is nothing else they can be.
+_TRAPIC = re.compile(r"\b(?:trafic|trapick?|travic|draffic)\b", re.I)
+
+# The traffic service's stock reply. "Now" reverses it. Real conflicting
+# traffic is described, not announced in this phrase.
+_NO_CONFLICT = re.compile(
+    r"\bnow(?=\s+report(?:ed|s\s+of|\s+of)?\s+conflicting\s+traffic\b)", re.I)
+_TANKER = re.compile(r"\bmotor\s+anchor\b", re.I)
+
+
+# More sound-alikes, each held to where the mistake is made.
+_COPY = re.compile(                     # not "have a good coffee"
+    r"(?<!\bsome )(?<!\bhave )(?<!\bhave a )(?<!\bmakes )(?<!\bdrink )"
+    r"\bgood\s+coffee\b(?!\s+(?:shop|pot|maker|on\s+board|here|there|in|at)\b)",
+    re.I)
+_TUG = re.compile(                      # not "tuck in behind", "to tuck"
+    r"(?<!\bto )(?<!\band )(?<!\bcan )(?<!\bwill )(?<!\bgonna )(?<!\bjust )"
+    r"(?<!\byou )(?<!\bI )(?<!\bwe )(?<!\bI'll )"
+    r"\btuck(s?)\b(?!\s+(?:in|into|under|behind|away|up|it|him|her|them|that"
+    r"|the|your|yourself|right|back|inside)\b)", re.I)
+# Capitals wanted on the last word: "tell about us" is ordinary English.
+_TOWBOAT = re.compile(
+    r"\b(?i:tell|toe|told|tow|tall|to)\s+(?i:about|a\s+boat|boat|bout)\s+"
+    r"(U\.?\s?S\.?\s?A?\b\.?)")
+_CATALINA = re.compile(r"\bcatal[yi]ne?\b", re.I)
+# Point Fermin, the headland by the harbour entrance. It is the name most
+# reports are measured from and the decoder has fifteen spellings for it.
+_FERMIN = re.compile(
+    r"(?<!\bthis )(?<!\bthat )(?<!\bsome )(?<!\bany )(?<!\bone )"
+    r"\bpoint\s+(?:"
+    r"[fvb](?:e|i|u|a|ai|ea)r(?:m|b)(?:in[eg]?|an|en|on|ent|i|ly|int)"
+    r"|fre[et]?e?t?m[ae]n|fer?min)\b", re.I)
+_VESSEL_T = re.compile(r"\b(?:missile|missal|vassal|vestal)\s+traffic\b", re.I)
+
 
 def _match_case(word, model):
     """Keep the decoder's capitalisation: it marks the start of a sentence."""
     if model[:1].isupper():
         return word[:1].upper() + word[1:]
     return word.lower()
+
+
+class WordList:
+    """The operator's own corrections: words.txt, beside this file.
+
+        Point Firming = Point Fermin
+
+    One pair a line, what was heard on the left. The file's timestamp is
+    looked at before every message and the file read again only when it has
+    changed, so an edit is in force from the next message without a restart.
+
+    Whole words only, capitals ignored, longest phrase first. The list is
+    gone over again until nothing changes, because one correction can make
+    room for another: "coastal sector OLA" needs "coastal sector" put right
+    before "sector OLA" can be. Lines that undo each other stop after one
+    turn. A line that makes no sense is skipped and
+    named in the log; a file that cannot be read leaves the last good list in
+    force. Nothing here can stop a transcript.
+    """
+
+    PASSES = 5
+
+    def __init__(self, path=None, log=None):
+        self.path = path or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "words.txt")
+        self.log = log
+        self.stamp = None
+        self.pairs, self.rx, self.problems = {}, None, []
+
+    @staticmethod
+    def _key(t):
+        return re.sub(r"\s+", " ", t.strip()).lower()
+
+    def _parse(self, body):
+        pairs, bad = {}, []
+        for no, line in enumerate(body.splitlines(), 1):
+            line = line.strip().lstrip("\ufeff")
+            if not line or line.startswith("#"):
+                continue
+            heard, eq, meant = line.partition("=")
+            heard, meant = self._key(heard).strip("\"'"), meant.strip().strip("\"'")
+            if not eq:
+                bad.append((no, line, "no = sign"))
+            elif not meant:
+                bad.append((no, line, "nothing after the ="))
+            elif len(re.findall(r"\w", heard)) < 3:
+                bad.append((no, line, "too short to be safe"))
+            else:
+                pairs[heard] = meant
+        return pairs, bad
+
+    def refresh(self):
+        try:
+            st = os.stat(self.path)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self.stamp:
+            return
+        if stamp is None:
+            self.pairs, self.rx, self.problems = {}, None, []
+        else:
+            try:
+                with open(self.path, encoding="utf-8", errors="replace") as fh:
+                    pairs, bad = self._parse(fh.read())
+                rx = None
+                if pairs:
+                    rx = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(
+                        r"\s+".join(re.escape(w) for w in k.split())
+                        for k in sorted(pairs, key=len, reverse=True)), re.I)
+            except (OSError, re.error) as exc:
+                if self.log:
+                    self.log.warning("words.txt not read (%s); keeping the "
+                                     "last %d pairs", exc, len(self.pairs))
+                return                       # tried again at the next message
+            self.pairs, self.rx, self.problems = pairs, rx, bad
+        self.stamp = stamp
+        if self.log:
+            self.log.info("words.txt: %d correction(s) in force",
+                          len(self.pairs))
+            for no, line, why in self.problems:
+                self.log.warning("words.txt line %d skipped, %s: %r",
+                                 no, why, line[:80])
+
+    def apply(self, text):
+        """(text, fixes). Capitals as typed in the file, except that a
+        lower-case word still starts a sentence with a capital."""
+        self.refresh()
+        if not self.rx or not text:
+            return text, []
+        fixes = []
+
+        def f(m):
+            key = self._key(m.group(0))
+            new = self.pairs[key]
+            # "cat = Cat Express" must leave a "Cat Express" already there
+            # alone, not make it "Cat Express Express".
+            low, at = new.lower(), new.lower().find(key)
+            while at >= 0 and low != key:
+                a = m.start() - at
+                if a >= 0 and m.string[a:a + len(new)].lower() == low:
+                    return m.group(0)
+                at = low.find(key, at + 1)
+            before = m.string[:m.start()].rstrip()
+            if not before or before[-1] in ".!?":
+                new = new[:1].upper() + new[1:]
+            if new != m.group(0):
+                fixes.append((m.group(0), new))
+            return new
+        seen, kept = {text}, []
+        for _ in range(self.PASSES):
+            fixes = []
+            new = self.rx.sub(f, text)
+            if new in seen:
+                break
+            seen.add(new)
+            text = new
+            kept += fixes
+        return text, kept
+
+
+WORDS = WordList()
 
 
 def correct_vocabulary(text):
@@ -388,7 +569,50 @@ def correct_vocabulary(text):
         return _match_case("hailing", m.group(0))
 
     text = _MARINER_SLOT.sub(mariner, text)
+    def wales(m):
+        before = m.string[:m.start()]
+        if _WALES_NAME.search(before):
+            return m.group(0)
+        # "Wales" arrives capitalised as a place, so that says nothing about
+        # where the sentence starts.
+        start = not before.strip() or before.rstrip()[-1:] in ".!?"
+        word = ("Whale" if start else "whale") + m.group(2).lower()
+        fixes.append((m.group(0), word))
+        return word
+
     text = _HALING.sub(haling, text)
+    text = _WALES.sub(wales, text)
+
+    def put(word, keep=False):
+        def f(m):
+            new = _match_case(word, m.group(0)) if keep else word
+            if new.lower() != re.sub(r"\s+", " ", m.group(0)).lower():
+                fixes.append((m.group(0), new))
+                return new
+            return m.group(0)
+        return f
+
+    for rx in (_SAN_PEDRO, _SAN_PEDRO_T, _SPEED_OF):
+        text = rx.sub(put("San Pedro Traffic"), text)
+    text = _TRAPIC.sub(put("traffic", True), text)
+    text = _NO_CONFLICT.sub(put("no", True), text)
+    text = _TANKER.sub(put("Motor Tanker"), text)
+    text = _COPY.sub(put("good copy", True), text)
+    text = _TUG.sub(lambda m: put("tug" + m.group(1), True)(m), text)
+    text = _TOWBOAT.sub(
+        lambda m: put("Tow Boat " + ("USA" if "A" in m.group(1) else "US")
+                      + ("." if m.group(1).endswith(".")
+                         and not m.string[m.end():].strip() else ""))(m), text)
+    text = _CATALINA.sub(put("Catalina"), text)
+    text = _VESSEL_T.sub(put("Vessel Traffic"), text)
+    text = _FERMIN.sub(put("Point Fermin"), text)
+    # Last, so the operator's own list has the final say.
+    try:
+        text, mine = WORDS.apply(text)
+        fixes += mine
+    except Exception as exc:                                # noqa: BLE001
+        if WORDS.log:
+            WORDS.log.warning("words.txt not applied: %s", exc)
     return text, fixes
 
 
@@ -1064,6 +1288,81 @@ def edge_treat(audio, sr, head_trim_ms, head_pad_ms,
     return body
 
 
+def measure_edges(audio, sr, head_max_s=0.45, tail_max_s=0.6):
+    """Seconds of squelch noise to cut from the (head, tail) of a recording.
+
+    A fixed 400 ms head trim matched the preroll, and on a channel that had
+    been idle the preroll is all open-squelch hiss: 0.38 s of it, measured.
+    On a channel already in use it is not. A reply that follows straight on
+    opens with 0.04-0.08 s of hiss and then a voice, and the fixed trim took a
+    third of a second of speech off it. Decoded the same 101 clips both ways
+    on 2026-12-28: of 36 clear, short clips logged as one or two words, usually
+    "Yeah", 20 gained at least two words. Of 38 that already read well, 3
+    gained words and one lost its last three.
+
+    Head: hiss is broadband and steady, so it ends at the first 20 ms that is
+    not broadband, or where the level falls 10 dB (carrier up, nobody
+    speaking yet). Tail: the squelch mutes to exact silence once the carrier
+    goes, so cut there, and the click before it, unless a voice follows.
+    """
+    fr = int(sr // 100)                       # 10 ms
+    n = len(audio) // fr if fr else 0
+    if n < 40:
+        return 0.0, 0.0
+    lo, hi = int(310 * 512 / sr) + 1, int(3400 * 512 / sr) + 1
+
+    def level(i):
+        return 20 * np.log10(float(np.std(audio[i * fr:(i + 1) * fr])) + 1e-6)
+
+    def flat(i):
+        # Geometric over arithmetic mean of the voice band, over 30 ms.
+        # About 0.3 for noise at this length, under 0.2 for speech.
+        s = audio[max(0, (i - 1) * fr):(i + 2) * fr]
+        if len(s) < 1.25 * fr or float(np.std(s)) < 1e-5:
+            return 1.0
+        p = np.abs(np.fft.rfft(s * np.hanning(len(s)), 512))[lo:hi] ** 2 + 1e-20
+        return float(np.exp(np.mean(np.log(p))) / np.mean(p))
+
+    top = min(int(head_max_s * 100), n - 30)
+    lev = [level(i) for i in range(min(top + 1, n))]
+    fl = [flat(i) for i in range(min(top + 3, n))]
+    mf = [float(np.median(fl[max(0, i - 1):i + 2])) for i in range(len(fl))]
+    h = 1
+    while h < top:
+        if mf[h] < .24 and mf[h + 1] < .24:
+            break
+        if h > 3 and lev[h] < np.median(lev[1:h]) - 10:
+            break
+        h += 1
+    if h <= 2:
+        h = 0
+
+    start = max(h + 30, n - int(tail_max_s * 100))
+    mute = [float(np.max(np.abs(audio[i * fr:(i + 1) * fr]))) < 1e-4
+            for i in range(start, n)]
+    # A mute is only the end if nobody speaks after it. A signal that drops
+    # out for a moment is muted too, and what follows may be the last word.
+    voiced = [flat(i) < .15 and level(i) > -40 for i in range(start, n)]
+    t = n
+    for i in range(len(mute) - 2):
+        if mute[i] and mute[i + 1] and mute[i + 2]:
+            if sum(voiced[i:]) >= 5:
+                continue
+            t = start + i
+            k = t
+            while k > start and t - k < 6 and flat(k - 1) > .15:
+                k -= 1
+            t = k
+            break
+    return h / 100.0, (len(audio) - t * fr) / float(sr) if t < n else 0.0
+
+
+def alike(a, b):
+    """0-1, how nearly two decodes say the same thing."""
+    f = lambda t: re.sub(r"\W+", " ", (t or "").lower()).strip()
+    return difflib.SequenceMatcher(None, f(a), f(b)).ratio()
+
+
 def split_points(audio, sr, chunk_s, search_s=2.0, win_ms=100):
     """Chunk boundaries at the quietest moment near each nominal cut.
 
@@ -1198,6 +1497,7 @@ class Engines:
                  retry_min_s=0.0, retry_min_cps=0.0, retry_gain=1.5,
                  reroll=True, reroll_min_cps=10.0, reroll_margin=1.5,
                  reroll_max_compress=3.0, reroll_min_s=4.0,
+                 edge_measure=True, reroll_short_quality=75.0,
                  idle_release_s=DEFAULT_IDLE_RELEASE_S,
                  second_pass_on_empty=True, second_pass_min_s=None,
                  log=None, ais_db=None, vessel_names=True):
@@ -1244,6 +1544,12 @@ class Engines:
         self.reroll_margin = float(reroll_margin or 1.5)
         self.reroll_max_compress = float(reroll_max_compress or 3.0)
         self.reroll_min_s = float(reroll_min_s or 0)
+        # Measure the squelch noise on each recording instead of cutting a
+        # fixed length. The two trims above are then only a fallback.
+        self.edge_measure = bool(edge_measure)
+        # Readability at which a short or empty result is worth a second
+        # look. 0 turns that off. See _refine_short().
+        self.reroll_short_quality = float(reroll_short_quality or 0)
         self.cpu_threads = int(cpu_threads)
         self.beam_size = int(beam_size)
         self.idle_release_s = float(idle_release_s or 0)
@@ -1269,6 +1575,8 @@ class Engines:
         self.second_pass_max_s = float(
             getattr(wk, "SECOND_PASS_MAX_S", 120.0))
         self.log = log
+        WORDS.log = log
+        WORDS.refresh()
         self._pk = None
         self._wh = None
         self._wh_last_used = 0.0
@@ -1394,13 +1702,66 @@ class Engines:
         if crop is None:
             ht, hp, tt, tp = (self.head_trim_ms, self.head_pad_ms,
                               self.tail_trim_ms, self.tail_pad_ms)
+            if self.edge_measure:
+                try:
+                    a, b = measure_edges(audio, sr)
+                    ht, tt = a * 1000.0, b * 1000.0
+                except Exception as exc:                  # noqa: BLE001
+                    if self.log:
+                        self.log.warning("edge measurement failed, using "
+                                         "the fixed trims: %s", exc)
         else:
             ht, hp, tt, tp = crop
         a = (edge_treat(audio, sr, ht, hp, tt, tp)
              if (ht or hp or tt or tp) else audio)
         return self._run_pk(a, sr)
 
-    def _refine(self, audio, sr, first_raw, first_text, proword, n_chunks):
+    def _refine_short(self, audio, sr, first_raw, first_text, n_chunks):
+        """A clear recording that gave a word or nothing: look again.
+
+        "Yeah" is what this model says to a clip it could not start on. It
+        was 124 of the clear messages in a fortnight. _refine() will not touch
+        these, for two good reasons: short clips often ARE one word, and an
+        empty result has nothing for an alternative to be compared with. Both
+        were learned on unreadable audio, so this runs only on clear audio and
+        asks for more proof. A sparse result is replaced by one with half as
+        many words again; an empty one only when two different crops agree on
+        what was said, which noise does not manage.
+        """
+        flags, secs = [], len(audio) / float(sr or 1)
+        got = []
+        for crop in ((0.0, 0.0, 0.0, 0.0), (200.0, 0.0, 100.0, 0.0)):
+            try:
+                raw, n = self._crop_decode(audio, sr, crop)
+            except Exception:                               # noqa: BLE001
+                continue
+            text = self._normalise(raw)[0]
+            if (not is_empty_result(text)
+                    and compress_ratio(text) <= self.reroll_max_compress):
+                got.append((n_words(text), raw, text, n))
+        if not got:
+            return first_raw, n_chunks, flags
+        words, raw, text, n = max(got, key=lambda g: g[0])
+        if words < 2:
+            return first_raw, n_chunks, flags
+        if is_empty_result(first_text):
+            if len(got) < 2 or alike(got[0][2], got[1][2]) < 0.5:
+                return first_raw, n_chunks, flags
+            flags.append("recovered on a second look: the first decode was "
+                         "empty and two others agreed")
+        else:
+            if words < n_words(first_text) * self.reroll_margin:
+                return first_raw, n_chunks, flags
+            flags.append('re-rolled (short, %.1f cps): %d words -> %d; '
+                         'pass 1 said: "%s"'
+                         % (len(first_text) / max(secs, 1e-9),
+                            n_words(first_text), words, first_text[:160]))
+        if self.log:
+            self.log.info("%s -> %r", flags[-1], text)
+        return raw, n, flags
+
+    def _refine(self, audio, sr, first_raw, first_text, proword, n_chunks,
+                quality=None):
         """Re-roll a suspect decode and keep whichever says most.
 
         Returns (raw, chunks, flags). The first result is returned unchanged
@@ -1408,6 +1769,14 @@ class Engines:
         """
         flags = []
         secs = len(audio) / float(sr or 1)
+        none = is_empty_result(first_text)
+        if (self.reroll and self.reroll_short_quality and secs >= 1.0
+                and quality is not None
+                and quality >= self.reroll_short_quality
+                and (none or (secs < self.reroll_min_s
+                              and len(first_text) / secs < 5.0))):
+            return self._refine_short(audio, sr, first_raw, first_text,
+                                      n_chunks)
         if not self.reroll or secs < self.reroll_min_s:
             return first_raw, n_chunks, flags
 
@@ -1575,7 +1944,7 @@ class Engines:
 
     # ------------------------------------------------------------- public
     def transcribe(self, audio, sr, readable=True, prompt=None,
-                   suppress=None, on_first=None):
+                   suppress=None, on_first=None, quality=None):
         """Transcribe one transmission.
 
         `readable` is the caller's independent evidence that the recording
@@ -1598,7 +1967,7 @@ class Engines:
                     self.log.warning("first-pass write failed: %s", exc)
 
         raw, res.chunks, _reroll_flags = self._refine(
-            audio, sr, raw, first_text, first_pw, res.chunks)
+            audio, sr, raw, first_text, first_pw, res.chunks, quality)
         res.flags.extend(_reroll_flags)
         res.primary_s = time.time() - t0
 
@@ -1765,6 +2134,9 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=os.path.expanduser("~/watchkeeper.toml"))
+    ap.add_argument("--check-words", metavar="TEXT", default=None,
+                    help="list what words.txt holds, and show what the "
+                         "corrections do to TEXT; decodes nothing")
     ap.add_argument("--watchkeeper", default=None)
     ap.add_argument("--preset", default="boat")
     ap.add_argument("--n", type=int, default=60)
@@ -1779,6 +2151,18 @@ def main():
                     help="JSON of hand transcripts, {id: text}")
     ap.add_argument("--out", default=os.path.expanduser("~/two_pass_dryrun.json"))
     args = ap.parse_args()
+
+    if args.check_words is not None:
+        WORDS.refresh()
+        print("%s: %d correction(s)" % (WORDS.path, len(WORDS.pairs)))
+        for k, v in WORDS.pairs.items():
+            print("  %s = %s" % (k, v))
+        for no, line, why in WORDS.problems:
+            print("  line %d SKIPPED, %s: %s" % (no, why, line))
+        if args.check_words:
+            print("\n%s\n -> %s" % (args.check_words,
+                                    correct_vocabulary(args.check_words)[0]))
+        return 0
 
     wk, wk_path = import_watchkeeper(args.watchkeeper)
     print("parser from %s" % wk_path)
