@@ -690,13 +690,21 @@ the message, it looks up to 8&nbsp;s further back. Where several score within
 copy itself, and a copy is faint enough to wobble: one scored 0.84 and was
 missed although its source had been found correctly at 60&nbsp;dB stronger.</p>
 
+<p>The source counts as on within 6&nbsp;dB of the strength that made the copy,
+and as off once it is 12&nbsp;dB below that. Halfway between its two levels was
+used at first, and a reply on the same channel 32&nbsp;dB weaker then counted as
+the source still being on. A signal that weak makes no copy, so the timing
+looked wrong and the copy was missed, scoring 0.80 to 0.89.</p>
+
 <p>Results go to the <code>band</code> table with both power traces, so a new
 rule can be tried on what was really received. The decision is made in
 <code>webui.py</code>: <code>BLEED_TRACKS</code> (0.90) and
 <code>BLEED_STRONGER_DB</code> (20). In simulation, 2&ndash;3% of real calls
 made at random against a channel busy two thirds of the time were wrongly
 tagged, which is why Ch16, Ch22A, Ch70 and anything with a distress word are
-tagged but never hidden.</p>
+tagged but not hidden. The exception is a scrap on Ch16 or Ch22A: a filler word
+or nothing, 3&nbsp;s or less, under 60% readable. Something not yet transcribed,
+or with no readability on record, is kept.</p>
 
 <p>It cannot name a source outside the capture, nor a product of two
 transmitters at once, which keeps time with neither. Any fault in it is logged

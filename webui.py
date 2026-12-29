@@ -1066,8 +1066,14 @@ def bleed_rows(c, since):
     return out
 
 
-# Never left out of anything as bleedover, whatever was measured. The page
-# has the same two rules: NEVER_BLEED_HIDE and the distress words.
+# Kept when bleedover is left out: Ch16, Ch22A and Ch70, and anything with a
+# distress word. The one exception is a scrap on Ch16 or Ch22A: no more than a
+# filler word, short, and hard to read. The log and map pages have the same
+# rules, as BLEED_KEEP_CH, BLEED_SCRAP and the distress words.
+_BLEED_FILLER = ("", "yeah", "uh", "um", "ah", "oh", "ok", "okay", "huh",
+                 "hm", "hmm", "mm-hmm", "mhm")
+_BLEED_SCRAP_S = 3.0
+_BLEED_SCRAP_Q = 60.0
 _BLEED_KEEP_WORDS = ("mayday", "may day", "pan pan", "pan-pan", "distress",
                      "sinking", "abandon", "overboard", "taking on water",
                      "emergency")
@@ -1089,11 +1095,17 @@ def bleed_clause(c, t, mode):
     args = [BLEED_TRACKS, BLEED_STRONGER_DB]
     if mode == "only":
         return hit, args
-    keep = " OR ".join(["{t}.channel GLOB 'Ch16*'", "{t}.channel GLOB 'Ch22*'",
-                        "{t}.channel GLOB 'Ch70*'"]
+    # Anything not measured or not transcribed counts as worth keeping.
+    scrap = ("COALESCE({t}.duration_s <= ? AND {t}.quality < ?"
+             " AND LOWER(TRIM({t}.transcript, ' .,!?')) IN (%s), 0)"
+             % ",".join("?" * len(_BLEED_FILLER)))
+    keep = " OR ".join(["{t}.channel GLOB 'Ch70*'",
+                        "(({t}.channel GLOB 'Ch16*' OR {t}.channel GLOB 'Ch22*')"
+                        " AND NOT " + scrap + ")"]
                        + ["{t}.transcript LIKE ?"] * len(_BLEED_KEEP_WORDS))
     return ("(NOT %s OR %s)" % (hit, keep.format(t=t)),
-            args + ["%%%s%%" % w for w in _BLEED_KEEP_WORDS])
+            args + [_BLEED_SCRAP_S, _BLEED_SCRAP_Q] + list(_BLEED_FILLER)
+            + ["%%%s%%" % w for w in _BLEED_KEEP_WORDS])
 
 
 def dsc_rows(db_path):
@@ -3933,12 +3945,18 @@ function paintToggles() {
 const noSpeech = m => !m.text && (m.status === 'empty' || m.status === 'error'
                                   || (m.dsc && !m.dsc.ok));
 
-// Bleedover is a judgement, so three channels are tagged but never hidden
-// for it: a mistake must not be able to bury a distress call, the Coast
-// Guard, or a DSC alert. Nor is anything else marked as distress.
-const NEVER_BLEED_HIDE = /^ch\s*(16|22a?|70)\b/i;
-const bleedHides = m => !!m.bleed && !NEVER_BLEED_HIDE.test(m.channel || '')
-  && !flagged(m) && !dscAlarm(m.dsc);
+// Bleedover is a judgement, so three channels are tagged but not hidden for
+// it: a mistake must not be able to bury a distress call, the Coast Guard, or
+// a DSC alert. Nor is anything else marked as distress. A scrap on Ch16 or
+// Ch22A does go: no more than a filler word, 3 s at most, under 60% readable.
+// bleed_clause and the map have the same rule.
+const BLEED_KEEP_CH = /^ch\s*(16|22a?|70)\b/i;
+const BLEED_SCRAP = /^[\s.,!?]*(yeah|uh|um|ah|oh|ok|okay|huh|hmm?|mm-hmm|mhm)?[\s.,!?]*$/i;
+const bleedScrap = m => !/^ch\s*70\b/i.test(m.channel || '')
+  && (m.text ? BLEED_SCRAP.test(m.text) : m.status === 'empty')
+  && m.duration != null && m.duration <= 3 && m.q != null && m.q < 60;
+const bleedHides = m => !!m.bleed && !flagged(m) && !dscAlarm(m.dsc)
+  && (!BLEED_KEEP_CH.test(m.channel || '') || bleedScrap(m));
 
 // Tagged means a vessel was identified in it. Voice tags arrive on
 // m.vessels from the AIS matcher; a DSC burst carries its own on
@@ -12697,11 +12715,16 @@ function setCh(ch, on) {
    choices, and the same defaults, as the log page. A distress call, and the
    message that was clicked, are always shown. So is a copy on Ch16, 22A or
    70, or one with a distress word in it: calling something bleedover is a
-   judgement, and a wrong one must not bury a mayday. */
+   judgement, and a wrong one must not bury a mayday. Only a scrap on Ch16 or
+   22A goes: a filler word at most, 3 s at most, under 60% readable. */
 const CTX_SHOW = {all: {}, empty: {empty: 1}, both: {empty: 1, bleed: -1},
                   bleed: {bleed: -1}, only: {bleed: 1}};
 const ctxShow = () => CTX_SHOW[prefs.show] ? prefs.show : 'both';
 const BLEED_KEEP = /^ch\s*(16|22a?|70)\b/i;
+const BLEED_SCRAP = /^[\s.,!?]*(yeah|uh|um|ah|oh|ok|okay|huh|hmm?|mm-hmm|mhm)?[\s.,!?]*$/i;
+const bleedScrap = (r, ch) => !isDsc(ch)
+  && (r.txt ? BLEED_SCRAP.test(r.txt) : r.st === 'empty')
+  && r.d != null && r.d <= 3 && r.q != null && r.q < 60;
 const BLEED_WORDS = new RegExp('may ?day|pan[ -]?pan|distress|sinking|abandon'
   + '|overboard|taking on water|emergency', 'i');
 function ctxKeep(r, ch) {
@@ -12714,7 +12737,8 @@ function ctxKeep(r, ch) {
   if (m.empty && !r.txt && (r.st === 'empty' || r.st === 'error')) {
     return false;
   }
-  if (m.bleed === -1 && r.bl && !BLEED_KEEP.test(ch)
+  if (m.bleed === -1 && r.bl
+      && (!BLEED_KEEP.test(ch) || bleedScrap(r, ch))
       && !BLEED_WORDS.test(r.txt || '')) { return false; }
   if (isDsc(ch)) { return true; }      // both are measured on data there
   return (r.q == null || r.q >= (prefs.cq || 0))

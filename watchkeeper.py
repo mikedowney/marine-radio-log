@@ -3278,12 +3278,18 @@ class BandWatch:
             hi = np.percentile(p[inside], 75)
             if hi - level[me] < self.MIN_STRONGER_DB or hi - quiet[j] < 10.0:
                 continue
-            on = p > (hi + quiet[j]) / 2
+            # On at the strength that made the copy, or well below it. Taking
+            # the midpoint of the two levels counted a reply 32 dB weaker on
+            # the source's channel as the source still being on. It is far too
+            # weak to make a copy, so the timing looked wrong and the copy was
+            # missed.
+            mid = (hi + quiet[j]) / 2
+            on, off = p > max(hi - 6.0, mid), p <= max(hi - 12.0, mid)
             # Judge it over the message and a second either side. If the
             # source never lets up in that time, look further back for when
             # it did: one long call can be logged as several messages.
-            w = near if (~on[near]).sum() >= 20 else np.ones(len(t), bool)
-            up, down = w & on, w & ~on
+            w = near if off[near].sum() >= 20 else np.ones(len(t), bool)
+            up, down = w & on, w & off
             if up.sum() < 10 or down.sum() < 20:
                 continue
             base = np.median(own[down])

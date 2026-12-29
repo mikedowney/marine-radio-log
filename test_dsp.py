@@ -332,6 +332,13 @@ def test_band_watch():
     r = b.explain(img, 2.0, 1.5)
     assert r["other_hz"] == src and r["tracks"] > .95, r
     assert 35 < r["stronger_db"] < 45, r
+    # Answered at once on the source's channel, far more weakly. The reply is
+    # too faint to make a copy, and must not count as the source still on.
+    b = wk.BandWatch(CENTER)
+    for x, y in zip(copy, build_rf(24, {src: (900, .02, 15, 24)})):
+        b.add(x + y)
+    r = b.explain(img, 2.0, 1.5)
+    assert r["other_hz"] == src and r["tracks"] > .95, r
     # The source keeps going; somebody else speaks briefly meanwhile.
     b = wk.BandWatch(CENTER)
     for iq in build_rf(24, {src: (900, .3, 2, 22), real: (700, .01, 8, 14)}):
