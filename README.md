@@ -273,12 +273,11 @@ that channel. In use here, one transmission on Ch73 was seen to open four other
 channels at once.
 
 The log, the map's message list and the AI brief hide tagged messages by
-default, and each can show them. Copies on Ch16, Ch22A and Ch70, and any with a
-distress word in them, are tagged but not hidden, except for a scrap on Ch16 or
-Ch22A: a filler word at most, 3 seconds or less, under 60% readable. It cannot
-see a source
-outside the capture, and tags are worked out as messages arrive, so older ones
-have none. `band_watch = false` under `[radio]` turns it off.
+default, on every channel, and each can show them. Anything with a distress word
+in it is tagged but not hidden. The tag is a judgement and is wrong now and
+then, so look through "show only bleedover" from time to time. It cannot see a
+source outside the capture, and tags are worked out as messages arrive, so older
+ones have none. `band_watch = false` under `[radio]` turns it off.
 
 ### What *not* to buy
 

@@ -3199,6 +3199,7 @@ class BandWatch:
     PER_CHUNK = 20
     HALF_HZ = 6000                 # half the width summed for one channel
     PAD_S = 1.0                    # looked at either side of a message
+    EDGE_S = 2.0                   # the source is timed over this much of each end
     LOOKBACK_S = 8.0               # and further back if the source never lets up
     MIN_STRONGER_DB = 10.0
 
@@ -3261,6 +3262,8 @@ class BandWatch:
         if inside.sum() < 10:
             return None
         near = t >= start_s - self.PAD_S
+        middle = ((t > start_s + self.EDGE_S)
+                  & (t < start_s + dur_s - self.EDGE_S))
         level = np.median(P[inside], axis=0)
         quiet = np.percentile(P, 5, axis=0)
         out = {"own_db": float(level[me]),
@@ -3289,7 +3292,10 @@ class BandWatch:
             # source never lets up in that time, look further back for when
             # it did: one long call can be logged as several messages.
             w = near if off[near].sum() >= 20 else np.ones(len(t), bool)
-            up, down = w & on, w & off
+            # A copy starts and stops with its source. In a long message the
+            # middle says nothing about that and outvotes the ends, so a real
+            # call made while a stronger channel stayed busy passed for one.
+            up, down = w & on & ~middle, w & off
             if up.sum() < 10 or down.sum() < 20:
                 continue
             base = np.median(own[down])

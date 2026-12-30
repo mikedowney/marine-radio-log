@@ -345,6 +345,12 @@ def test_band_watch():
         b.add(iq)
     r = b.explain(real, 2.0, 1.5)
     assert r["other_hz"] is None or r["tracks"] < .9, r
+    # A long call made while a stronger channel was busy throughout.
+    b = wk.BandWatch(CENTER)
+    for iq in build_rf(60, {src: (900, .3, 8, 56), real: (700, .01, 12, 48)}):
+        b.add(iq)
+    r = b.explain(real, 3.0, 9.0)
+    assert r["other_hz"] is None or r["tracks"] < .9, r
     print("band watch: OK")
 
 
