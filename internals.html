@@ -3161,7 +3161,8 @@ corrections table has not been created yet would be a poor way to find out.</p>
 157.4875, so it sits 4.49&nbsp;MHz above anything this receiver can hear. It
 arrives over the network from a shore relay, which makes it the second
 exception to the offline rule after the AI brief, with the
-<a href="#mappage">map</a>&rsquo;s chart tiles the third. With no connectivity the log
+<a href="#mappage">map</a>&rsquo;s chart tiles the third and the
+<a href="#nwstext">official weather texts</a> the fourth. With no connectivity the log
 still records and transcribes; names, ranges and bearings simply stop
 appearing.</p>
 
@@ -4132,7 +4133,12 @@ something, so none has to carry the whole explanation.</p>
 <h3>Message rows</h3>
 <p>Colour bar, age, duration, channel, quality percentage, transcript.
 Tap to play; tap again to pause. Amber quality below 60%. A red
-<strong>LISTEN</strong> badge marks distress vocabulary.</p>
+<strong>LISTEN</strong> badge marks distress vocabulary. A weather broadcast
+paired with its <a href="#nwstext">official text</a> has an
+<strong>NWS TEXT</strong> button, with <strong>OUT OF DATE</strong> or
+<strong>EXPIRED</strong> beside it when either was true as it was read. An
+expired text shows only the second. The button, and the sheet it opens, are one
+piece of script shared with the search and context pages.</p>
 
 <h3>The map pin</h3>
 <p>A pin appears above the download button when the message contained a
@@ -4500,6 +4506,22 @@ When the WAV is still present, <code>/audio/&lt;msg_id&gt;</code> plays it and
 audio is not &mdash; the three ways a recording disappears are listed under
 <a href="#webui">Search</a>.</p>
 
+<p>A broadcast paired with an <a href="#nwstext">official weather text</a> has
+an <code>nws</code> list. Times are epoch seconds. <code>newer</code> and
+<code>newer_at</code> appear if the text had been replaced when it was read, and
+<code>ended</code> if it had expired:</p>
+
+<pre><code>"nws": [
+  {"id": "MWWLOX-202612312207", "kind": "Marine warnings", "issued": 1798754820,
+   "newer": "MWWLOX-202701011009", "newer_at": 1798798140},
+  {"id": "SMWLOX-202701010656", "kind": "Special marine warning",
+   "issued": 1798786560, "ended": 1798788600}
+]</code></pre>
+
+<p>The texts themselves are not in the export.
+<code>/api/nws?ids=MWWLOX-202612312207,SMWLOX-202701010656</code> returns them,
+up to twelve at a time.</p>
+
 <p>Aliases <code>/api/export.json</code> and <code>/export.json</code> are
 the same endpoint, for tools that insist on an extension.</p>
 
@@ -4556,6 +4578,18 @@ patch. The data is whatever <code>export_query</code> returns from
       anchors on <code>messages.id</code>, not on <code>hid</code>, and a
       message whose WAV has aged out gets no field and therefore no link.</li>
 </ul>
+
+<p>If any message was paired with an <a href="#nwstext">official weather
+text</a>, an <code>OFFICIAL WEATHER TEXTS</code> section goes in ahead of the
+traffic, and those messages carry <code>nws</code>,
+<code>nws_out_of_date</code> and <code>nws_expired</code> lists of ids. The
+section has the newest two versions of each kind of warning or forecast, and up
+to six statements, special warnings and watches. It tells the model to take the
+weather from the official wording, to brief from the newest version, and not to
+report an expired warning as in force. That instruction is in
+<code>webui.py</code>, not <code>brief_prompt.txt</code>, so an edited prompt
+still gets it. The journal's <code>fields</code> list for a brief does not name
+these.</p>
 
 <h4>What the brief is shaped like</h4>
 

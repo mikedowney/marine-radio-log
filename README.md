@@ -117,6 +117,8 @@ keeping a watch on 16.
 - **Works offline.** The page has no webfonts and no CDN links, because a boat
   at anchor has no connectivity. One optional feature is the exception, and it
   says so loudly: see [the AI brief](#the-ai-brief-optional-and-not-offline).
+  With internet it also fetches the official weather texts behind the Coast
+  Guard's broadcasts; without it, those buttons simply do not appear.
 
 Two bands are supported and behave quite differently:
 

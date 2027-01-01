@@ -178,7 +178,7 @@
   <!--NAV-->
   <h1>User's manual</h1>
   <span class="sp"></span>
-  <span class="meta">revised 2 December 2026</span>
+  <span class="meta">revised 1 January 2027</span>
   <a href="/internals">Technical manual &rarr;</a>
 </div>
 
@@ -225,6 +225,10 @@ a <a href="#map">map</a> with a day of replay behind it.</p>
 
 <p>None of the AIS side is required. Without a feed the radio works exactly as
 it always did; the vessel names simply stop appearing.</p>
+
+<p>When the boat has internet, it also downloads the National Weather Service's
+marine texts and puts the official wording behind the Coast Guard's weather
+broadcasts. See <a href="#nwstext">NWS TEXT</a>.</p>
 
 <!-- ========================================================= -->
 <h2 id="using">2. Using the log</h2>
@@ -333,6 +337,15 @@ someone or keep it before it expires.</p>
           <em>not</em> mean the text is wrong and it does not mean there is an
           emergency &mdash; it means play the audio rather than trusting what
           is written.</td></tr>
+  <tr><td><b>NWS TEXT</b> on a Ch22A row</td>
+      <td>A weather broadcast, and what it was reading is known for certain.
+          Tap it for the official wording. See
+          <a href="#nwstext">below</a>.</td></tr>
+  <tr><td><b>OUT OF DATE</b> beside it</td>
+      <td>The Weather Service had already replaced that text when it was read.
+          The newer one is under the same button.</td></tr>
+  <tr><td><b>EXPIRED</b> beside it</td>
+      <td>The warning had already ended when it was read.</td></tr>
   <tr><td><span style="color:#C62828"><b>&#9888; DSC distress alert</b></span>
           on a Ch70 row</td>
       <td>A vessel is declaring an emergency. This is the real thing, and the
@@ -418,11 +431,19 @@ replaced that text when it was read on the air. The newer version is there
 under the button. <b>EXPIRED</b> means the warning had already ended, which
 happens most with special marine warnings: they last an hour or two.</p>
 
+<figure><img src="docs/nws_text.jpg" loading="lazy" alt="Left: a special marine warning in the log with an NWS TEXT button and an EXPIRED label. Right: the official text it opens, headed by the time the warning ended.">
+<figcaption>A special marine warning as it was heard, and the official text behind the button.</figcaption></figure>
+
+<p>The button is on the search results and the context page too. <b>original</b>,
+beside the issue time, opens the text exactly as it was sent.</p>
+
 <p>Certain means the broadcast gave the issue time clearly enough to point at
 one text, and the office, the wording and the hours of the warnings all agree.
 Many broadcasts never give a time, or it is misheard, and those have no button.
 A briefing that pauses in the middle and lands in the log as several messages is
-judged as one, and each message shows the texts it was reading. The texts are
+judged as one, and each message shows the texts it was reading. Tornado and
+severe thunderstorm watches are read with a number instead of a time, and are
+matched on that. The texts are
 downloaded every few minutes, so this needs the boat to have internet.</p>
 
 <h3 id="tagging">Vessel names on messages</h3>
@@ -1055,6 +1076,10 @@ updates as you go.</p>
 logged, not just the ones still playable. Audio is a separate matter &mdash;
 the recording is gone long before the transcript is.</p>
 
+<p>A weather broadcast that was matched to its <a href="#nwstext">official
+text</a> says so in the file: which text, when it was issued, and whether it was
+out of date or expired.</p>
+
 <!-- ========================================================= -->
 <h2 id="sharing">7. Sharing the log with someone else</h2>
 
@@ -1139,7 +1164,8 @@ you choose <b>include bleedover</b> or <b>only bleedover</b>.</p>
 
 <p>Where a weather broadcast has an <a href="#nwstext">NWS text</a>, the model is
 given the official wording as well, and told to use it for the weather and to
-say when a broadcast was out of date.</p>
+say when a broadcast was out of date. A warning that had already expired when it
+was read is not to be reported as in force.</p>
 
 <p>The heading over the channel boxes states the window and the total &mdash;
 <em>Channels heard in the last 12 hours (456 messages)</em> &mdash; and every
@@ -1239,6 +1265,11 @@ whether the transmitter was close.</p>
   <tr><td>A transcript is nonsense</td>
       <td>Normal on weak or clipped audio. Play the recording; correct it if
           it matters.</td></tr>
+  <tr><td>A weather broadcast has no <b>NWS TEXT</b> button</td>
+      <td>It was not certain which text was being read, usually because the
+          broadcast never gave its issue time or the time was misheard. Notices
+          about buoys, launches and closures have no Weather Service text. If
+          none of them has a button, the boat has no internet.</td></tr>
   <tr><td>A vessel name looks wrong</td>
       <td>It probably is. Tagging deliberately errs towards guessing. The
           audio decides.</td></tr>
@@ -1263,7 +1294,7 @@ decoders work, how to change the configuration &mdash; is in the
 <a href="/internals">technical manual</a>.</p>
 
 <footer>
-  <p>Radio Log &middot; user's manual &middot; revised 2 December 2026.</p>
+  <p>Radio Log &middot; user's manual &middot; revised 1 January 2027.</p>
   <p><a class="toplink" href="/internals">Technical manual &rarr;</a>
      &nbsp;&middot;&nbsp;
      <a class="toplink" href="/">&larr; back to the log</a></p>
