@@ -283,14 +283,16 @@ ones have none. `band_watch = false` under `[radio]` turns it off.
 Weather Service marine warnings over Ch22A, and the decoder makes a hash of some
 of them. `nws_text.py` downloads the texts every five minutes from Iowa State
 University's public archive and works out which one was being read. A message
-that matches carries an **NWS TEXT** button, and **OUT OF DATE** if a newer
-version was already out when it was broadcast. The transcript stays as it was,
+that matches carries an **NWS TEXT** button, **OUT OF DATE** if a newer version
+was already out when it was broadcast, and **EXPIRED** if the warning had ended.
+The transcript stays as it was,
 and the AI brief is given the official wording too.
 
 It only speaks up when it is sure. The broadcast has to give the issue time with
 a date or an AM/PM, that time has to belong to exactly one text, and the office,
 the wording and the warning hours have to agree. A briefing split by a pause is
-judged as one. Over two days here, 44 of 61 weather broadcasts matched. Most of
+judged as one. A tornado or severe thunderstorm watch goes by its number instead
+of an issue time. Over two days here, 44 of 61 weather broadcasts matched. Most of
 the rest never said when their text was issued. It needs internet; without it
 the log works as before. Set `nws_offices` under `[web]` to the
 [offices](https://www.weather.gov/marine/forecast) that cover your water, or to

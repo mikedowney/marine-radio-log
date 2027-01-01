@@ -4,7 +4,8 @@ The official text behind the Coast Guard's weather broadcasts.
 
 Coast Guard sectors read National Weather Service marine products over the
 working channel: marine warnings, surf and coastal flood messages, special
-marine warnings, weather statements and the coastal waters forecast. What the
+marine warnings, weather statements, the coastal waters forecast and severe
+weather watches. What the
 decoder makes of them is often rough. The same text is public, so this module
 downloads it and works out which one was being read.
 
@@ -16,6 +17,10 @@ is what ties it to one product. Nothing is paired on resemblance alone:
   * the office must not be a different one from the one named;
   * the words, and the hours the warnings run to, must be that product's;
   * no other version may fit better.
+
+A tornado or severe thunderstorm watch is read without an issue time, but has a
+number. There the kind, the number and the hour it runs to must be right, and
+the version is the one whose areas were read.
 
 Anything less is left alone. Transcripts are never changed.
 
@@ -44,11 +49,11 @@ MIN_WORDS_H = 0.50      # enough when at least six hours were read and nearly al
 MIN_HOURS = 0.75        # of the hours read out, also in the product
 MIN_HOURS_N = 2
 HOURS = ("MWW", "CFW")          # the kinds that give hours for every zone
-REPLACED = ("MWW", "CFW", "CWF")        # a new one takes the place of the last
+REPLACED = ("MWW", "CFW", "CWF", "WCN")        # a new one takes the place of the last
 LATE = timedelta(minutes=15)    # before a superseded text counts as out of date
 KINDS = {"MWW": "Marine warnings", "CFW": "Surf and coastal flood",
          "SMW": "Special marine warning", "MWS": "Marine weather statement",
-         "CWF": "Coastal waters forecast"}
+         "CWF": "Coastal waters forecast", "WCN": "Severe weather watch"}
 TZ = {"AKST": -9, "AKDT": -8, "HST": -10, "PST": -8, "PDT": -7, "MST": -7,
       "MDT": -6, "CST": -6, "CDT": -5, "EST": -5, "EDT": -4}
 
@@ -70,10 +75,39 @@ def parse_products(blob):
         loc = datetime.strptime("%s %s %s %s %s" % (hm.zfill(4), ap, mon, day, yr), "%I%M %p %b %d %Y")
         utc = (loc - timedelta(hours=TZ[tz])).replace(tzinfo=timezone.utc)
         body = p[h.end():].strip("\n")
-        out.append({"id": "%s-%s" % (pil, utc.strftime("%Y%m%d%H%M")), "pil": pil, "issued": utc,
-                    "local": loc, "text": body[len(pil):].strip(),
+        pid = "%s-%s" % (pil, utc.strftime("%Y%m%d%H%M"))
+        text = body[len(pil):].strip()
+        twins = [x for x in out if x["id"][:19] == pid]
+        if any(x["text"] == text for x in twins):
+            continue                    # sent twice
+        if twins:                       # two warnings in one minute
+            pid += chr(ord("a") + len(twins))
+        out.append({"id": pid, "pil": pil, "issued": utc,
+                    "local": loc, "text": text,
                     "wmo": "%s-%s" % (h.group(2), h.group(1))})
     return {x["id"]: x for x in out}
+
+
+_VTEC = re.compile(r"/O\.(\w{3})\.K\w{3}\.\w\w\.\w\.\d{4}\.\w+Z-(\d{6}T\d{4})Z/")
+
+
+def ends(text):
+    """When the last warning in a product runs out (UTC), or None if it does
+    not say. A cancelled one has no say in it."""
+    t = [m.group(2) for m in _VTEC.finditer(text) if m.group(1) not in ("CAN", "EXP", "UPG")]
+    if not t or any(x.startswith("000000") for x in t):
+        return None
+    return datetime.strptime(max(t), "%y%m%dT%H%M").replace(tzinfo=timezone.utc)
+
+
+def in_force(text):
+    """A watch notice without the areas it cancels; None if it cancels them all."""
+    segs = text.split("$$")
+    keep = [x for x in segs if not re.search(r"/O\.(?:CAN|EXP)\.", x) or re.search(r"/O\.(?:NEW|CON|EXA|EXB|EXT)\.", x)]
+    return "$$".join(keep) if any("/O." in x for x in keep) else None
+
+
+_WATCH = re.compile(r"\b(tornado|severe thunderstorm) watch (?:number )?(\d{1,4})\b", re.I)
 
 
 # ---- both sides in the same words ------------------------------------------
@@ -91,6 +125,7 @@ def words(text):
     t = re.sub(r"\b([ap])\.? ?m\b\.?", r"\1m", t)
     t = re.sub(r"pacific (?:standard|daylight) time", "pst", t)
     t = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", t)
+    t = re.sub(r"(?:\b12 )?\b(noon|midnight)\b", lambda m: "12 pm" if m.group(1) == "noon" else "12 am", t)
     out = []
     for w in re.findall(r"[a-z]+|\d+", t):
         if w in _ONES:
@@ -177,9 +212,16 @@ def _score(sec, p):
 
 def _prepare(p):
     if "pairs" not in p:
-        p["words"] = words(p["text"])
+        t = p["text"]
+        p["watch"] = None
+        if p["pil"][:3] == "WCN":
+            m = _WATCH.search(re.sub(r"\s+", " ", t))
+            p["watch"] = (m.group(1).lower(), int(m.group(2))) if m else None
+            t = in_force(t) or ""
+        p["ends"] = ends(t)
+        p["words"] = words(t)
         p["pairs"] = pairs(p["words"])
-        m = re.search(r"^National Weather Service (.+?)(?: [A-Z]{2})?$", p["text"], re.M)
+        m = re.search(r"^National Weather Service (.+?)(?: [A-Z]{2})?$", p["text"], re.M | re.I)
         p["places"] = [w for w in re.findall(r"[a-z]+", (m.group(1) if m else "").lower())
                        if len(w) >= 5]
     return p
@@ -188,10 +230,34 @@ def _prepare(p):
 _INTRO = re.compile(r"(?:^|[.?!\n] *)(?=(?:for|four|more|special|urgent|small|high|coastal|marine)\b)", re.I)
 
 
+def _watches(text, recent, stamps, notes):
+    """stamps, with each numbered watch that was read put in its place."""
+    done = set()
+    for m in _WATCH.finditer(text):
+        what = (m.group(1).lower(), int(m.group(2)))
+        if what in done:
+            continue
+        done.add(what)
+        same = [p for p in recent if p["watch"] == what and p["words"]]
+        if not same:
+            notes.append("%s watch %d heard, but no such text" % what)
+            continue
+        after = [pos for pos, _ in stamps if pos > m.start()]
+        sec = words(text[m.start():min(after) if after else len(text)])
+        # Every version has the number. The one that was read covers the same
+        # areas; between two that do, the later.
+        def fit(p):
+            part = sec[:_extent(sec, p["pairs"])]
+            return len(pairs(part) & p["pairs"])
+        best = max(fit(p) for p in same)
+        stamps = stamps + [(m.start(), max((p for p in same if fit(p) >= .96 * best), key=lambda p: p["issued"]))]
+    return sorted(stamps, key=lambda x: x[0])
+
+
 def match(parts, products):
     """parts: [(key, aired UTC, text)] of one broadcast, in order.
 
-    Returns (found, notes): found lists {id, keys, words, hours, newer}, notes the
+    Returns (found, notes): found lists {id, keys, words, hours, newer, ended}, notes the
     reason each issue time that was heard was not used.
     """
     aired = parts[0][1]
@@ -211,7 +277,7 @@ def match(parts, products):
         recent = [p for p in recent if p["pil"][3:] in named]
     stamps, notes = [], []
     for pos, h, mi, ap, day in heard:
-        hit = [p for p in recent if (p["local"].hour % 12 or 12) == h and p["local"].minute == mi]
+        hit = [p for p in recent if not p["watch"] and (p["local"].hour % 12 or 12) == h and p["local"].minute == mi]
         if not hit:
             continue
         ok = [p for p in hit if (ap is None or p["local"].strftime("%p") == ap)
@@ -222,6 +288,7 @@ def match(parts, products):
             continue
         if not stamps or stamps[-1][1] is not ok[0]:    # a warning repeats its own time
             stamps.append((pos, ok[0]))
+    stamps = _watches(text, recent, stamps, notes)
 
     def intro(pos):
         back = max(0, pos - 260)
@@ -230,8 +297,10 @@ def match(parts, products):
 
     found = []
     for i, (pos, p) in enumerate(stamps):
-        b = intro(stamps[i + 1][0]) if i + 1 < len(stamps) else len(text)
-        a = 0 if i == 0 and pos < 1200 else intro(pos)
+        b = len(text)
+        if i + 1 < len(stamps):
+            b = stamps[i + 1][0] if stamps[i + 1][1]["watch"] else intro(stamps[i + 1][0])
+        a = pos if p["watch"] else 0 if i == 0 and pos < 1200 else intro(pos)
         toks = [(m.start(), m.end()) for m in re.finditer(r"\S+", text[pos:b])]
         # Where the official text stops being what is read, the section stops.
         full = words(text[pos:b])
@@ -240,27 +309,28 @@ def match(parts, products):
             b = pos + toks[min(len(toks) - 1, int(round(len(toks) * n / len(full))))][1] if n else pos
         sec = full[:n]
         score, good, total = _score(sec, p)
-        need = p["pil"][:3] in HOURS
+        need = p["pil"][:3] in HOURS or p["watch"]
         why = None
         if len(sec) < MIN_LEN:
             why = "too little of it heard (%d words)" % len(sec)
         elif score < MIN_WORDS and not (score >= MIN_WORDS_H and good >= 6 and good >= .9 * total):
             why = "the words differ (%.2f)" % score
-        elif need and (total < MIN_HOURS_N or good < MIN_HOURS * total):
+        elif need and (total < (1 if p["watch"] else MIN_HOURS_N) or good < MIN_HOURS * total):
             why = "the hours differ (%d of %d agree)" % (good, total)
         else:
             for q in recent:
-                if q is not p:
+                if q is not p and not (p["watch"] and p["watch"] == q["watch"]):
                     s2, g2, _ = _score(sec, q)
                     if s2 > score + .04 or (q["pil"] == p["pil"] and g2 > good and s2 > score - .04):
                         why = "%s fits better" % q["id"]
         if why:
             notes.append("%s: %s" % (p["id"], why))
             continue
-        newer = [q for q in recent if p["pil"][:3] in REPLACED and q["pil"] == p["pil"] and q["issued"] > p["issued"]
+        newer = [q for q in recent if p["pil"][:3] in REPLACED and q["pil"] == p["pil"] and q["watch"] == p["watch"] and q["issued"] > p["issued"]
                  and q["issued"] <= aired - LATE]
         found.append({"id": p["id"], "keys": [k for s, e, k in span if min(e, b) - max(s, a) > 60],
                       "words": round(score, 2), "hours": [good, total],
+                      "ended": p["ends"].isoformat() if p["ends"] and p["ends"] <= aired else None,
                       "newer": max(newer, key=lambda q: q["issued"])["id"] if newer else None})
     return found, notes
 
@@ -279,7 +349,8 @@ def briefings(msgs):
 
 # ---- a version for people --------------------------------------------------
 _CODE = re.compile(r"^(?:[A-Z]{2}[CZ]\d{3}\S*-|[\d>-]*-?\d{6}-|/[OEXT0-9]\S*\.\S*/|&&|\$\$|LAT\.\.\.LON.*|TIME\.\.\.MOT.*"
-                   r"|[\d ]{9,}|[A-Z]{2,4}(?:/[A-Z]{2,4})*)$")
+                   r"|[\d ]{9,})$")
+_INITIALS = re.compile(r"^[A-Z]{2,4}(?:/[A-Z]{2,4})*$")
 
 
 def readable(text):
@@ -293,10 +364,11 @@ def readable(text):
 
     cut = text.rfind("$$")              # the forecaster's initials follow it
     first = ISSUED.search(text)
+    mixed = not text.isupper()          # in capitals, a county can look like initials
     stamps = 0
     for raw in (text[:cut] if cut > 0 else text).split("\n"):
         ln = raw.strip()
-        if not ln or _CODE.match(ln):
+        if not ln or _CODE.match(ln) or (mixed and _INITIALS.match(ln)):
             flush()
             continue
         if ISSUED.match(ln):
@@ -305,7 +377,7 @@ def readable(text):
                 flush()                 # every zone repeats it
                 continue
         # Lines that begin something of their own.
-        if (ISSUED.match(ln) or ln.startswith(("* ", "...", ".", "National Weather Service "))
+        if (ISSUED.match(ln) or ln.startswith(("* ", "...", ".", "National Weather Service ", "NATIONAL WEATHER SERVICE "))
                 or re.match(r"^(HAZARD|SOURCE|IMPACT|WATERSPOUT|MAX )", ln)
                 or (para and para[-1].endswith("-") and not raw.startswith(" ") and ln.endswith("-"))):
             if not (para and para[0].startswith("...") and not para[-1].endswith("...")):
@@ -323,7 +395,7 @@ CREATE TABLE IF NOT EXISTS product (
     id TEXT PRIMARY KEY, pil TEXT, issued TEXT, local TEXT, wmo TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS pairing (
     started_at TEXT, channel TEXT, product TEXT, newer TEXT,
-    words REAL, hours_ok INTEGER, hours_n INTEGER,
+    words REAL, hours_ok INTEGER, hours_n INTEGER, ended TEXT,
     PRIMARY KEY (started_at, channel, product));
 """
 URL = "https://mesonet.agron.iastate.edu/cgi-bin/afos/retrieve.py"
@@ -363,9 +435,11 @@ class Service:
         self.products, self._done = {}, {}
         self._cache = (None, {})
         self._lock = threading.Lock()
-        self.error = None
+        self.error, self._fresh = None, True
         with self._rw() as c:
             c.executescript(SCHEMA)
+            if "ended" not in [r["name"] for r in c.execute("PRAGMA table_info(pairing)")]:
+                c.execute("ALTER TABLE pairing ADD COLUMN ended TEXT")
             floor = (datetime.now(timezone.utc) - self.FIRST - LOOKBACK).isoformat()
             for r in c.execute("SELECT * FROM product WHERE issued >= ?", (floor,)):
                 self.products[r["id"]] = self._row(r)
@@ -399,7 +473,8 @@ class Service:
 
     def download(self):
         now = datetime.now(timezone.utc)
-        last = max((p["issued"] for p in self.products.values()), default=None)
+        # All of it once after a start: a kind of text may be new to this version.
+        last = None if self._fresh else max((p["issued"] for p in self.products.values()), default=None)
         # Six hours of overlap: a text can reach the archive late.
         since = max(now - self.FIRST - LOOKBACK, last - timedelta(hours=6)) if last else now - self.FIRST - LOOKBACK
         try:
@@ -412,7 +487,7 @@ class Service:
             return 0
         if self.error is not None:
             log.info("nws: downloading again")
-        self.error = None
+        self.error, self._fresh = None, False
         new = [p for k, p in got.items() if k not in self.products]
         if new:
             c = self._rw()
@@ -474,8 +549,9 @@ class Service:
                 c = self._rw()
                 with c:
                     c.executemany("DELETE FROM pairing WHERE started_at=? AND channel=?", [(m[0], ch) for m in b])
-                    c.executemany("INSERT OR REPLACE INTO pairing VALUES (?,?,?,?,?,?,?)",
-                                  [(k, ch, f["id"], f["newer"], f["words"], f["hours"][0], f["hours"][1])
+                    c.executemany("INSERT OR REPLACE INTO pairing (started_at, channel, product, newer, words,"
+                                  " hours_ok, hours_n, ended) VALUES (?,?,?,?,?,?,?,?)",
+                                  [(k, ch, f["id"], f["newer"], f["words"], f["hours"][0], f["hours"][1], f["ended"])
                                    for f in found for k in f["keys"]])
                 c.close()
         self._done = seen
@@ -501,7 +577,7 @@ class Service:
             try:
                 c = self._ro()
                 rows = c.execute(
-                    "SELECT a.started_at, a.channel, p.id, p.pil, p.issued, a.newer, n.issued AS newer_at"
+                    "SELECT a.started_at, a.channel, p.id, p.pil, p.issued, a.newer, a.ended, n.issued AS newer_at"
                     "  FROM pairing a JOIN product p ON p.id = a.product"
                     "  LEFT JOIN product n ON n.id = a.newer ORDER BY p.issued").fetchall()
                 c.close()
@@ -510,6 +586,8 @@ class Service:
                     d = {"id": r["id"], "kind": KINDS[r["pil"][:3]], "issued": _utc(r["issued"]).timestamp()}
                     if r["newer"] and r["newer_at"]:
                         d["newer"], d["newer_at"] = r["newer"], _utc(r["newer_at"]).timestamp()
+                    if r["ended"]:
+                        d["ended"] = _utc(r["ended"]).timestamp()
                     data.setdefault((r["started_at"], r["channel"]), []).append(d)
             except sqlite3.Error as e:
                 log.warning("nws: %s", e)
@@ -518,7 +596,7 @@ class Service:
 
     def texts(self, ids):
         """The products named, in the order given, laid out for reading."""
-        ids = [i for i in ids if re.fullmatch(r"[A-Z0-9]{6}-\d{12}", i)][:12]
+        ids = [i for i in ids if re.fullmatch(r"[A-Z0-9]{6}-\d{12}[b-z]?", i)][:12]
         if not ids:
             return []
         c = self._ro()
@@ -531,7 +609,7 @@ class Service:
         for i in ids:
             p = got.get(i)
             if p:
-                m = re.search(r"^National Weather Service (.+)$", p["text"], re.M)
+                m = re.search(r"^National Weather Service (.+)$", p["text"], re.M | re.I)
                 out.append({"id": i, "kind": KINDS[p["pil"][:3]], "office": m.group(1).strip() if m else p["pil"][3:],
                             "issued": p["issued"].timestamp(), "text": readable(p["text"]),
                             "url": PAGE + "%s-%s-%s" % (p["issued"].strftime("%Y%m%d%H%M"), p["wmo"], p["pil"])})
@@ -557,7 +635,8 @@ def main():
         for ch, b, found, notes in s.pair(store=False):
             if found or notes:
                 print("%s  %d part(s)  %s%s" % (_utc(b[0][0]).astimezone().strftime("%a %H:%M"), len(b),
-                      ", ".join(f["id"] + (" (replaced by %s)" % f["newer"] if f["newer"] else "") for f in found) or "-",
+                      ", ".join(f["id"] + (" (replaced by %s)" % f["newer"] if f["newer"] else "")
+                                + (" (ended %s)" % _utc(f["ended"]).astimezone().strftime("%H:%M") if f["ended"] else "") for f in found) or "-",
                       "   not used: " + "; ".join(notes) if notes else ""))
 
 

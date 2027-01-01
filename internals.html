@@ -2380,7 +2380,7 @@ from the message, rather than from where everything is now.</p>
 <p><code>nws_text.py</code> runs as a thread in the web service. Every five
 minutes it asks the Iowa Environmental Mesonet for the marine products of the
 offices in <code>nws_offices</code> (<code>MWW</code>, <code>CFW</code>,
-<code>SMW</code>, <code>MWS</code>, <code>CWF</code>), and every twenty seconds
+<code>SMW</code>, <code>MWS</code>, <code>CWF</code>, <code>WCN</code>), and every twenty seconds
 it looks at the last 72 hours of <code>nws_channels</code> for broadcasts that
 are new or whose words have changed.</p>
 
@@ -2409,14 +2409,21 @@ against the one product issued then. All of these must hold:</p>
       <td>A misheard time can still point at a real text.</td></tr>
 </table>
 
+<p>Watches (<code>WCN</code>) are the exception: they are read with a number and
+no issue time. The kind, the number and the hour the watch runs to must be
+right. Among its versions the one chosen is the one whose areas were read, not
+counting areas a version cancels, and between two that fit equally the later.</p>
+
 <p>A section ends where its words stop being the product's, so the part of the
 briefing that follows is not counted against it. Measured on three days of
-Ch22A: 68 sections paired in 49 broadcasts, and with the right product hidden
-from it none of the 68 was paired with anything else. What is left is an issue
+Ch22A: 69 sections paired in 50 broadcasts, and with the right product hidden
+from it none of the 69 was paired with anything else. What is left is an issue
 time misheard as exactly that of another, nearly identical version.</p>
 
 <p>A warning, surf message or forecast is called out of date when a newer one
-from the same office had been out for 15 minutes. Products and pairings are in
+from the same office (for a watch, about the same watch) had been out for
+15 minutes. Any text with warning codes is called expired when the last of them
+had ended before the broadcast began. Products and pairings are in
 <code>nws.db</code>. <code>/api/nws?ids=</code> serves the texts, rows in
 <code>/api/messages</code> and the export carry an <code>nws</code> list, and the
 brief gets the newest two versions of each. To see what pairs and why not,

@@ -78,6 +78,65 @@ def test_out_of_date():
     assert ids(say, at=datetime(2027, 1, 1, 17, 0, tzinfo=timezone.utc))[0][2] == NEW
 
 
+ZONES = {650: "EAST SANTA BARBARA CHANNEL FROM PT. CONCEPTION TO PT. MUGU CA \nINCLUDING SANTA CRUZ ISLAND\n",
+         655: "INNER WATERS FROM POINT MUGU TO SAN MATEO PT. CA INCLUDING SANTA \nCATALINA AND ANACAPA ISLANDS\n",
+         673: "WATERS FROM PT. SAL TO SANTA CRUZ ISLAND CA AND WESTWARD 60 NM \nINCLUDING SAN MIGUEL AND SANTA ROSA"
+              " ISLANDS\n",
+         676: "OUTER WATERS FROM SANTA CRUZ ISLAND TO SAN CLEMENTE ISLAND TO 60 NM \nOFFSHORE INCLUDING SAN NICOLAS"
+              " AND SANTA BARBARA ISLANDS\n"}
+
+
+def wcn(hhmm, wmo, *segs):
+    t = ("\001\n9 \nWWUS66 KLOX %s\nWCNLOX\n\nWATCH COUNTY NOTIFICATION FOR WATCH 1\n"
+         "NATIONAL WEATHER SERVICE LOS ANGELES/OXNARD CA\n%s PST FRI JAN 1 2027\n\n" % (wmo, hhmm))
+    for act, say, zones in segs:
+        t += ("PZZ%s-012000-\n/O.%s.KLOX.TO.A.0001.000000T0000Z-270101T2000Z/\n\n%s\n\nIN CALIFORNIA THE ADJACENT"
+              " COASTAL WATERS INCLUDED ARE\n\n%s\n$$\n\n" % ("-".join(map(str, zones)), act, say,
+                                                          "\n".join(ZONES[z] for z in zones)))
+    return t + "\003"
+
+
+def watches():
+    on = "TORNADO WATCH 1 REMAINS VALID UNTIL NOON PST TODAY FOR THE\nFOLLOWING AREAS"
+    off = "THE NATIONAL WEATHER SERVICE HAS CANCELLED TORNADO WATCH 1 FOR\nTHE FOLLOWING AREAS"
+    return N.parse_products(wcn("850 AM", "011650", ("CON", on, (650, 655, 673, 676)))
+                            + wcn("900 AM", "011700", ("CAN", off, (650, 673, 676)), ("CON", on, (655,))))
+
+
+WATCH = ("National Weather Service Tornado Watch. Tornado Watch 1 is in effect until 12 p.m. Pacific Standard Time "
+         "for the following location. Adjacent coastal waters included are ")
+INNER = "Inner waters from Point McGuire to San Mateo Point, California, including Santa Catalina and Anacapa Island. "
+REST = ("East Santa Barbara Channel from Point Conception to Point McGuire, California, including Santa Cruz Island. "
+        "Waters from Point Sal to San Cousin, California, westward, 60 nautical miles, including San Miguel and Santa "
+        "Rosa Island. Outer waters from Santa Cruz Island to Santa Medal to 60 nautical miles, including San Nicolas "
+        "and Santa Barbara Islands. ")
+
+
+def test_watch():
+    w = watches()
+    at = datetime(2027, 1, 1, 17, 48, tzinfo=timezone.utc)
+    full, less = "WCNLOX-202701011650", "WCNLOX-202701011700"
+    # All four areas are the version before three of them were cancelled.
+    assert ids(WATCH + REST + INNER, at=at, products=w) == [(full, [0], less)]
+    assert ids(WATCH + INNER, at=at, products=w) == [(less, [0], None)]
+    # After something else in the same broadcast, each keeps to its own.
+    both = dict(P, **w)
+    assert ids(HEAD % "2:09 a.m." + BODY + TAIL, WATCH + REST + INNER, at=at, products=both) == [
+        (OLD, [0], NEW), (full, [1], less)]
+    assert not ids((WATCH + INNER).replace("Watch 1", "Watch 2"), at=at, products=w)
+    assert not ids((WATCH + INNER).replace("12 p.m.", "3 p.m."), at=at, products=w)
+    assert not ids((WATCH + INNER).replace("Tornado", "Severe Thunderstorm"), at=at, products=w)
+    f = N.match([(0, at + timedelta(hours=3), WATCH + INNER)], w)[0][0]
+    assert f["ended"] == "2027-01-01T20:00:00+00:00"
+
+
+def test_expired():
+    say = HEAD % "2:09 a.m." + BODY + TAIL
+    f = lambda at: N.match([(0, at, say)], P)[0][0]["ended"]
+    assert f(datetime(2027, 1, 3, 4, 59, tzinfo=timezone.utc)) is None
+    assert f(datetime(2027, 1, 3, 5, 1, tzinfo=timezone.utc)) == "2027-01-03T05:00:00+00:00"
+
+
 def test_readable():
     t = N.readable(P[OLD]["text"])
     assert "PZZ" not in t and "/O." not in t and "RAT" not in t and "$$" not in t
@@ -92,6 +151,9 @@ def test_service():
         moved[k] = dict(p, issued=at - timedelta(hours=3 if k == OLD else -5))
     with tempfile.TemporaryDirectory() as d:
         db = os.path.join(d, "watchkeeper.db")
+        c = sqlite3.connect(os.path.join(d, "nws.db"))      # as the first version made it
+        c.executescript(N.SCHEMA.replace(" ended TEXT,", ""))
+        c.close()
         c = sqlite3.connect(db)
         c.execute("CREATE TABLE messages (started_at, channel, duration_s, transcript)")
         c.executemany("INSERT INTO messages VALUES (?,?,?,?)", [
