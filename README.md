@@ -279,6 +279,23 @@ then, so look through "show only bleedover" from time to time. It cannot see a
 source outside the capture, and tags are worked out as messages arrive, so older
 ones have none. `band_watch = false` under `[radio]` turns it off.
 
+**Weather broadcasts get the official text.** The Coast Guard reads National
+Weather Service marine warnings over Ch22A, and the decoder makes a hash of some
+of them. `nws_text.py` downloads the texts every five minutes from Iowa State
+University's public archive and works out which one was being read. A message
+that matches carries an **NWS TEXT** button, and **OUT OF DATE** if a newer
+version was already out when it was broadcast. The transcript stays as it was,
+and the AI brief is given the official wording too.
+
+It only speaks up when it is sure. The broadcast has to give the issue time with
+a date or an AM/PM, that time has to belong to exactly one text, and the office,
+the wording and the warning hours have to agree. A briefing split by a pause is
+judged as one. Over two days here, 44 of 61 weather broadcasts matched. Most of
+the rest never said when their text was issued. It needs internet; without it
+the log works as before. Set `nws_offices` under `[web]` to the
+[offices](https://www.weather.gov/marine/forecast) that cover your water, or to
+`[]` to turn it off.
+
 ### What *not* to buy
 
 **The Raspberry Pi AI HAT+ 2 (Hailo-10H NPU) — $110.** It was bought,
@@ -446,7 +463,7 @@ python3 -m venv ~/venv_wx
 ~/venv_wx/bin/pip install -r requirements.txt
 
 # 4. The program files
-cp watchkeeper.py webui.py asr_engines.py chart_tiles.py ~/
+cp watchkeeper.py webui.py asr_engines.py chart_tiles.py nws_text.py ~/
 cp docs.html internals.html refresh.sh brief_prompt.txt ~/
 cp -r docs ~/                                      # the manual's screenshots
 cp words.txt reword.py ~/                          # your own word list
@@ -1206,6 +1223,7 @@ troubleshooting.
 | `reword.py` | Applies `words.txt`, and any missing vessel tags, to messages already in the log |
 | `webui.py` | The web interface — standard library only, no framework |
 | `chart_tiles.py` | The local store of NOAA chart squares, and the command that fills it |
+| `nws_text.py` | Downloads the official weather texts and pairs them with the broadcasts that read them |
 | `ais_ingest.py` | AIS reception: NMEA in, the target, vessel and track stores out |
 | `ais_decode.py` | The AIS message decoder `ais_ingest.py` reads NMEA with: types 1/2/3 and 18/19 for position, 5 and 24 for name and ship type |
 | `ais_match.py` | Matching transmissions to vessels by name |
@@ -1218,6 +1236,7 @@ troubleshooting.
 | `strip_c2pa.py` | Removes provenance blocks from a screenshot before it is published, losslessly |
 | `nightly_recycle.py` | Optional: restarts the receiver when memory is high and the log is idle |
 | `test_dsp.py` | DSP test suite — run after any change to the signal path |
+| `test_nws.py` | Tests for pairing broadcasts with official texts |
 | `systemd/` | Templated units for running at boot, including the optional AIS ingest |
 | `refresh.sh` | Wipes the log and recordings for a clean test |
 

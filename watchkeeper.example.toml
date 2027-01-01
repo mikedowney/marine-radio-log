@@ -915,3 +915,11 @@ funnel_writes = false
 # about who visits is sent anywhere to find out. Opened once at first use, so
 # changing this needs the web service restarted.
 geo_db = ""
+
+# The National Weather Service offices whose marine texts are read on the air
+# where you are. They are downloaded every five minutes, and a broadcast that
+# is certainly reading one gets a button that shows it. LOX is Los
+# Angeles/Oxnard, SGX San Diego. [] turns it off. Changing either of these
+# needs the web service restarted.
+nws_offices = ["LOX", "SGX"]
+nws_channels = ["22A"]

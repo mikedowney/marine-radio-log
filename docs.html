@@ -403,6 +403,26 @@ containing a distress word carries the label but is not hidden for it, in case
 the label is wrong. It is wrong now and then, so it is worth looking through
 <b>Show Only Bleedover</b> from time to time.</p>
 
+<h3 id="nwstext">NWS TEXT and OUT OF DATE</h3>
+
+<p>Most of the Coast Guard's weather broadcasts on Ch22A are National Weather
+Service texts read aloud: marine warnings, surf and coastal flood messages,
+special marine warnings, weather statements and the coastal waters forecast.
+When the receiver is certain which text was being read, the message has a green
+<b>NWS TEXT</b> button. Tap it to see what the Weather Service actually wrote.
+The transcript is not changed.</p>
+
+<p>An amber <b>OUT OF DATE</b> label means the Weather Service had already
+replaced that text when it was read on the air. The newer version is there
+under the button.</p>
+
+<p>Certain means the broadcast gave the issue time clearly enough to point at
+one text, and the office, the wording and the hours of the warnings all agree.
+Many broadcasts never give a time, or it is misheard, and those have no button.
+A briefing that pauses in the middle and lands in the log as several messages is
+judged as one, and each message shows the texts it was reading. The texts are
+downloaded every few minutes, so this needs the boat to have internet.</p>
+
 <h3 id="tagging">Vessel names on messages</h3>
 
 <p>When a transmission names a vessel that AIS can see, the row carries her
@@ -1114,6 +1134,10 @@ briefs do not re-read the same traffic and report it twice.</p>
 
 <p>Messages with no transcript are never sent, and bleedover is left out unless
 you choose <b>include bleedover</b> or <b>only bleedover</b>.</p>
+
+<p>Where a weather broadcast has an <a href="#nwstext">NWS text</a>, the model is
+given the official wording as well, and told to use it for the weather and to
+say when a broadcast was out of date.</p>
 
 <p>The heading over the channel boxes states the window and the total &mdash;
 <em>Channels heard in the last 12 hours (456 messages)</em> &mdash; and every

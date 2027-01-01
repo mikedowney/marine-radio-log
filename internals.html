@@ -161,7 +161,7 @@
   <!--NAV-->
   <h1>Technical manual</h1>
   <span class="sp"></span>
-  <span class="meta">revised 2 December 2026</span>
+  <span class="meta">revised 1 January 2027</span>
   <a href="/docs">&larr; User's manual</a>
 </div>
 
@@ -2375,6 +2375,55 @@ lookup. A message tagged more than a minute after it was said takes the
 vessel&rsquo;s position from her track at that moment, and the boat&rsquo;s own
 from the message, rather than from where everything is now.</p>
 
+<h3 id="nwstext">3.18.1 Pairing a weather broadcast with its official text</h3>
+
+<p><code>nws_text.py</code> runs as a thread in the web service. Every five
+minutes it asks the Iowa Environmental Mesonet for the marine products of the
+offices in <code>nws_offices</code> (<code>MWW</code>, <code>CFW</code>,
+<code>SMW</code>, <code>MWS</code>, <code>CWF</code>), and every twenty seconds
+it looks at the last 72 hours of <code>nws_channels</code> for broadcasts that
+are new or whose words have changed.</p>
+
+<p>Messages less than 10&nbsp;s apart are one broadcast. Parts of one briefing
+were 2 to 4&nbsp;s apart here and separate broadcasts at least 30&nbsp;s. A
+broadcast can read several products in turn, and each is introduced by when it
+was last updated, so the text is cut at those times and each section is judged
+against the one product issued then. All of these must hold:</p>
+
+<table>
+  <tr><th>Test</th><th>Why</th></tr>
+  <tr><td>The issue time is heard with a date or an AM/PM that agrees, and
+          exactly one product issued in the 60 hours before the broadcast has
+          it</td>
+      <td>Consecutive versions differ by a few words. Only the time tells them
+          apart.</td></tr>
+  <tr><td>If one office is named and the other is not, it is that office's</td>
+      <td>Two offices can issue in the same minute.</td></tr>
+  <tr><td>At least 55% of the word pairs heard are in the product; 50% if six
+          or more hours were read and nine in ten agree</td>
+      <td>Coordinates and frequencies can look like a time.</td></tr>
+  <tr><td>For warnings and surf messages, at least 75% of the hours read
+          (<em>9&nbsp;p.m. Saturday</em>) are in the product</td>
+      <td>It is the part that changes between versions.</td></tr>
+  <tr><td>No other version fits better</td>
+      <td>A misheard time can still point at a real text.</td></tr>
+</table>
+
+<p>A section ends where its words stop being the product's, so the part of the
+briefing that follows is not counted against it. Measured on three days of
+Ch22A: 68 sections paired in 49 broadcasts, and with the right product hidden
+from it none of the 68 was paired with anything else. What is left is an issue
+time misheard as exactly that of another, nearly identical version.</p>
+
+<p>A warning, surf message or forecast is called out of date when a newer one
+from the same office had been out for 15 minutes. Products and pairings are in
+<code>nws.db</code>. <code>/api/nws?ids=</code> serves the texts, rows in
+<code>/api/messages</code> and the export carry an <code>nws</code> list, and the
+brief gets the newest two versions of each. To see what pairs and why not,
+storing nothing:</p>
+
+<pre><code>~/venv_wx/bin/python ~/nws_text.py --check</code></pre>
+
 <h3 id="dscdecode">3.19 DSC on Ch70</h3>
 
 <p>Channel&nbsp;70 carries digital selective calling rather than voice.
@@ -2445,6 +2494,9 @@ cap.</p>
   <tr><th>File</th><th>Purpose</th></tr>
   <tr><td><code>watchkeeper.py</code></td><td>The receiver. DSP, squelch, recording, transcription, storage.</td></tr>
   <tr><td><code>webui.py</code></td><td>The web interface. Reads the database, serves port 8080.</td></tr>
+  <tr><td><code>nws_text.py</code></td>
+      <td>The <a href="#nwstext">official weather texts</a>, imported by
+          <code>webui.py</code>.</td></tr>
   <tr><td><code>chart_tiles.py</code></td>
       <td>The local store of NOAA chart squares, imported by
           <code>webui.py</code>, and the <code>seed</code> and
@@ -2509,6 +2561,7 @@ alongside the programs so they travel with the rest of the software.</p>
 <table>
   <tr><th>File</th><th>Purpose</th></tr>
   <tr><td><code>test_dsp.py</code></td><td>DSP test suite. Run after any change to the signal path.</td></tr>
+  <tr><td><code>test_nws.py</code></td><td>Tests for pairing broadcasts with official texts.</td></tr>
   <tr><td><code>make_truth.py</code></td><td>Copy recordings into the corpus directory before they age out, and transcribe by ear for comparison. It predates the move off tmpfs, when the copy was what saved them from the next reboot.</td></tr>
   <tr><td><code>bench_models.py</code></td><td>Compare speech models against that corpus.</td></tr>
   <tr><td><code>run_bench.py</code></td><td>Runs the whole benchmark suite unattended.</td></tr>
@@ -2533,6 +2586,11 @@ alongside the programs so they travel with the rest of the software.</p>
           purpose: the receiver must never wait on a web request. Pruned on
           <code>access_log_days</code>; absent entirely until the first
           request if <code>access_log</code> is false.</td></tr>
+  <tr><td><code>~/watchkeeper/nws.db</code></td>
+      <td>SQLite, WAL mode, written by the web service.
+          <code>product</code> is the <a href="#nwstext">official weather
+          texts</a>, <code>pairing</code> which message read which. A text
+          nothing was paired with is dropped after ten days.</td></tr>
   <tr><td><code>~/watchkeeper/ais.db</code></td>
       <td>SQLite, WAL mode, written by <code>ais-ingest</code>.
           <code>ais_targets</code> is one row per vessel, overwritten in place
@@ -2877,6 +2935,14 @@ tuner's DC spike lands in empty spectrum.</p>
           <a href="#usagepage">/usage</a>. The lookup is local &mdash; nothing
           about who visits is sent anywhere. Opened once at first use, so a
           change here needs the web service restarted.</td></tr>
+  <tr><td><code>nws_offices</code></td>
+      <td><code>["LOX", "SGX"]</code> by default. The Weather Service offices
+          whose marine texts are <a href="#nwstext">downloaded</a> and paired
+          with broadcasts. <code>[]</code> turns it off, and nothing is
+          downloaded. Read when the web service starts.</td></tr>
+  <tr><td><code>nws_channels</code></td>
+      <td><code>["22A"]</code> by default. The channels looked at. Read when
+          the web service starts.</td></tr>
 </table>
 
 <p>Read by <code>webui.py</code> on each request rather than at startup, so an
@@ -5753,7 +5819,7 @@ wrong.</p>
 receiver.</p>
 
 <footer>
-  <p>Radio Log &middot; technical manual &middot; revised 2 December 2026.</p>
+  <p>Radio Log &middot; technical manual &middot; revised 1 January 2027.</p>
   <p><a class="toplink" href="/docs">&larr; User's manual</a>
      &nbsp;&middot;&nbsp;
      <a class="toplink" href="/">&larr; back to the log</a></p>
